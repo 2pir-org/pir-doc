@@ -1,7 +1,7 @@
 // Интеграционный прогон без браузера: настоящий HTTP-сервер, движок документов (SDK), комнаты и MCP.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -110,11 +110,11 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     assert.equal((await tool('reply_to_comment', { document_id: id, comment_id: question.commentId, text: 'Жду ответа.' })).parentId, question.commentId);
     const state = await tool('read_document', { document_id: id });
     assert.match(state.text, /30 \(тридцать\) календарных дней/);
-    assert.equal(state.suggestions.length, 4);
+    assert.equal(state.suggestions.length, 2);
     assert.equal(state.comments.filter((c) => c.id === question.commentId)[0].parentId, null);
     assert.equal((await tool('resolve_comment', { document_id: id, comment_id: question.commentId })).status, 'resolved');
     assert.equal((await tool('read_document', { document_id: id })).comments.some((c) => c.id === question.commentId), false, 'закрытая ветка не показывается как открытая');
-    assert.equal((await tool('list_suggestions', { document_id: id })).length, 4);
+    assert.equal((await tool('list_suggestions', { document_id: id })).length, 2);
     const version = await tool('save_version', { document_id: id, label: 'Проверка' });
     assert.equal(version.n, 1);
     const file = await call(`/api/documents/${id}/versions/1.docx`, { cookie: ctx.cookie });
@@ -122,12 +122,72 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     assert.ok(xml.includes('<w:ins ') && xml.includes('<w:del ') && file.data.byteLength === version.bytes);
   });
 
+  await t.test('наблюдатель читает комнату без выгрузки исходника и версий', async () => {
+    const viewer = app.store.createUser({name: 'Наблюдатель'}).user;
+    const doc = app.store.getDocument(ctx.doc);
+    const cookie = 'svod_session=' + app.auth.issueSession(viewer.id);
+    app.store.setMember(doc, viewer.id, 'viewer');
+    const path = '/api/documents/' + ctx.doc;
+    assert.equal((await call(path + '/collab-token', {cookie})).status, 200);
+    for (const suffix of ['/source.docx', '/versions/1.docx']) {
+      assert.equal((await call(path + suffix, {cookie})).status, 403);
+      assert.equal((await call(path + suffix, {cookie: ctx.cookie})).status, 200);
+    }
+  });
+
+  await t.test('загруженный агентом документ допускает предложения владельца через MCP', async () => {
+    const form = new FormData();
+    form.append('file', new Blob([readFileSync(fixture)]), 'from-agent.docx');
+    const headers = {authorization: 'Bearer ' + app.config.agentToken};
+    const made = await call('/api/documents', {method: 'POST', headers, body: form});
+    assert.equal(made.data.myRole, 'owner');
+    const id = made.data.id;
+    const response = await mcp.callTool({name: 'suggest_replacement', arguments: {
+      document_id: id, find: '10 (десяти) рабочих дней', replace: '15 (пятнадцати) рабочих дней',
+      comment: 'Срок < 20 дней & без аванса',
+    }});
+    assert.ok(JSON.parse(response.content[0].text).changeId);
+    const state = await app.agent.read(app.store.getDocument(id));
+    assert.equal(state.suggestions.length, 1);
+    assert.equal(state.comments[0].text, 'Срок < 20 дней & без аванса');
+    const snapshot = await app.agent.snapshot(id, dataDir);
+    const imported = app.store.createDocument({title: 'Повторный импорт', ownerId: 'agent', tempDocx: snapshot});
+    const restored = await app.agent.read(imported);
+    assert.equal(restored.comments[0].text, state.comments[0].text);
+    assert.equal(restored.comments[0].changeId, restored.suggestions[0].id);
+    await app.agent.release(imported.id);
+    app.store.deleteDocument(imported);
+    await app.agent.release(id);
+    assert.equal((await call('/api/documents/' + id, {method: 'DELETE', headers})).status, 204);
+  });
+
+  await t.test('отзыв доступа и одновременная запись отменяют подготовленную правку', async () => {
+    const doc = app.store.getDocument(ctx.doc);
+    await assert.rejects(app.rooms.changeAsAgent(doc.id, async copy => {
+      copy.getMap('probe').set('draft', true);
+      app.store.removeMember(doc, 'agent');
+    }), /отозван/);
+    app.store.setMember(doc, 'agent', 'suggester');
+    await assert.rejects(app.rooms.changeAsAgent(doc.id, async copy => {
+      copy.getMap('probe').set('draft', true);
+      await app.rooms.changeAsAgent(doc.id, async current => {
+        current.getMap('probe').set('other', true);
+      });
+    }), /изменился/);
+    await app.rooms.changeAsAgent(doc.id, async copy => {
+      assert.deepEqual(copy.getMap('probe').toJSON(), {other: true});
+    });
+  });
+
   await t.test('исходный файл не изменён, версию не читает посторонний, удаление документа владельцем', async () => {
     assert.ok(readFileSync(app.store.sourcePath(ctx.doc)).equals(readFileSync(fixture)));
     assert.equal((await call(`/api/documents/${ctx.doc}/versions/1.docx`)).status, 401);
     const stranger = app.store.createUser({ name: 'Ещё один' }).user;
     assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: `svod_session=${app.auth.issueSession(stranger.id)}` })).status, 404);
-    assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: ctx.cookie })).status, 204);
+    await assert.rejects(app.rooms.changeAsAgent(ctx.doc, async () => {
+      assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: ctx.cookie })).status, 204);
+    }), /отозван/);
+    assert.equal(existsSync(app.store.roomPath(ctx.doc)), false);
     assert.equal(readFileSync(join(dataDir, 'documents.json'), 'utf8'), '{}');
   });
 

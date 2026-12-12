@@ -258,7 +258,10 @@ export function createHttpHandler(ctx) {
       store.deleteDocument(needDocument(req, params[0], 'owner').document);
       send(res, 204, '');
     }],
-    ['GET', /^\/api\/documents\/([^/]+)\/source\.docx$/, (req, res, params) => { const { document } = needDocument(req, params[0]); download(res, store.sourcePath(document.id), `${document.title}-исходный.docx`); }],
+    ['GET', /^\/api\/documents\/([^/]+)\/source\.docx$/, (req, res, params) => {
+      const {document} = needDocument(req, params[0], 'suggester');
+      download(res, store.sourcePath(document.id), `${document.title}-исходный.docx`);
+    }],
     ['GET', /^\/api\/documents\/([^/]+)\/collab-token$/, async (req, res, params) => {
       const { document, userId } = needDocument(req, params[0]);
       if (!document.seeded) await agent.seed(document);
@@ -273,7 +276,7 @@ export function createHttpHandler(ctx) {
       return store.addVersion(document, { label, by: userId, path: snapshot });
     }],
     ['GET', /^\/api\/documents\/([^/]+)\/versions\/(\d+)\.docx$/, (req, res, params) => {
-      const { document } = needDocument(req, params[0]);
+      const { document } = needDocument(req, params[0], 'suggester');
       const entry = document.versions.find((v) => v.n === Number(params[1]));
       if (!entry) throw new HttpError(404, 'версия не найдена');
       download(res, store.versionPath(document.id, entry.n), `${document.title}-${entry.n}.docx`);

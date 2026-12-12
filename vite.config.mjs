@@ -1,9 +1,12 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
+import { superdocRu } from './web/superdoc-ru.js';
 
 // Сборка страниц: web/index.html (вход и список документов) и web/doc.html (редактор) → web/dist
 export default defineConfig({
   root: 'web',
+  plugins: [superdocRu()],
+  optimizeDeps: {exclude: ['superdoc']},
   // относительные адреса сборки: страницы работают и под базовым путём (портал DSH), и без него
   base: './',
   build: {

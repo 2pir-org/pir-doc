@@ -26,7 +26,7 @@ export function buildMcpServer(ctx) {
   // ошибка инструмента — ответом агенту, а не сбоем транспорта
   const run = async (id, operation) => {
     try {
-      return ok(await operation(access(id)));
+      return ok(await ctx.agent.run(id, () => operation(access(id))));
     } catch (error) {
       if (error instanceof ToolError || error.code) return fail(error.message);
       throw error;

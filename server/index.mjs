@@ -15,11 +15,6 @@ export function createApp({ env = process.env, log = console.log } = {}) {
   const store = new Store(config);
   store.ensureAgent(config.agentName);
   const auth = new Auth(config, store);
-  const ctx = { config, store, auth, log };
-  ctx.agent = new AgentBridge(ctx);
-  const handleHttp = createHttpHandler(ctx);
-  ctx.mcp = createMcp(ctx);
-
   const httpServer = createServer(async (req, res) => {
     try {
       const path = stripBasePath(new URL(req.url ?? '/', 'http://x').pathname, config.basePath);
@@ -31,7 +26,11 @@ export function createApp({ env = process.env, log = console.log } = {}) {
       else res.end();
     }
   });
-  const rooms = createRooms({ ...ctx, httpServer });
+  const rooms = createRooms({ config, store, auth, log, httpServer });
+  const ctx = { config, store, auth, log, rooms };
+  ctx.agent = new AgentBridge(ctx);
+  const handleHttp = createHttpHandler(ctx);
+  ctx.mcp = createMcp(ctx);
 
   return {
     config,
@@ -55,8 +54,8 @@ export function createApp({ env = process.env, log = console.log } = {}) {
     async close() {
       httpServer.closeIdleConnections?.();
       await ctx.mcp.close();
-      await rooms.close();
       await ctx.agent.dispose();
+      await rooms.close();
       // сервер не закроется, пока открыты длинные соединения (SSE-поток MCP, keep-alive): дожидаться их не нужно
       const closed = new Promise((resolve) => httpServer.close(() => resolve()));
       httpServer.closeAllConnections?.();

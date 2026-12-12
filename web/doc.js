@@ -8,6 +8,7 @@ import { api, apiUrl, avatar, confirmAction, element, formatDate, initials, ROLE
 import { mountInvitations } from './invitations.js';
 import { bindContractRecheck, listTrackedChanges, mountContractReview, readContractReview, watchReviewLinks } from './contract-review.js';
 import { authorColor, cursorName, toolbarIcons } from './editor-appearance.js';
+import { isDiscussion } from '../server/changes.mjs';
 
 const $ = (id) => document.getElementById(id);
 const setStatus = (text) => { $('status').textContent = text; };
@@ -220,7 +221,7 @@ function commentThreads(api) {
   let offset = 0;
   for (;;) {
     const page = api.comments.list({includeResolved: false, limit: 100, offset});
-    threads.push(...page.items.filter(item => !item.trackedChange && !item.trackedChangeLink && !item.parentCommentId));
+    threads.push(...page.items.filter(item => isDiscussion(item) && !item.parentCommentId));
     offset += page.items.length;
     if (!page.items.length || offset >= page.total) return threads;
   }
@@ -230,6 +231,16 @@ function commentThreads(api) {
 async function main() {
   const [doc, me] = [await api(`/api/documents/${id}`), await api('/api/users/me')];
   const canEdit = ['owner', 'editor'].includes(doc.myRole);
+  const canDownload = canEdit || doc.myRole === 'suggester';
+  $('download').hidden = !canDownload;
+  if (!canDownload) {
+    const mark = element('div', {class: 'viewer-mark', 'aria-hidden': 'true'});
+    const sheet = element('div');
+    const label = me.name + ' · ' + me.id.slice(0, 8);
+    for (let i = 0; i < 36; i++) sheet.append(element('span', {text: label}));
+    mark.append(sheet);
+    $('editor').before(mark);
+  }
   const contractReview = doc.reviewKey ? await readContractReview(reviewId, doc).catch(error => {
     if (reviewId) {
       $('contract-review').hidden = false;
@@ -531,8 +542,8 @@ async function main() {
         mode.disabled = doc.myRole === 'viewer';
         commentsToggle.disabled = false;
         changesToggle.disabled = false;
-        $('download').disabled = false;
-        $('share-document').disabled = false;
+        $('download').disabled = !canDownload;
+        $('share-document').disabled = !canDownload;
         $('discuss').disabled = false;
         $('discuss').onclick = () => discussSelection(superdoc, $('status'));
         $('download-final').disabled = $('save-version').disabled = !canEdit;
@@ -588,6 +599,7 @@ async function main() {
 
   // ---- выгрузка ----
   const download = async (final) => {
+    if (!canDownload || (final && !canEdit)) return;
     const action = $(final ? 'download-final' : 'download');
     action.disabled = true;
     try {
@@ -603,8 +615,9 @@ async function main() {
   };
   $('download').onclick = () => download(false);
   const share = $('share-document');
-  share.hidden = !embedded;
+  share.hidden = !embedded || !canDownload;
   share.onclick = async () => {
+    if (!canDownload) return;
     share.disabled = true;
     try {
       const file = await window.__superdoc.export({triggerDownload: false, isFinalDoc: false, commentsType: 'external'});
@@ -636,7 +649,7 @@ async function main() {
       ...(versions.length
         ? [...versions].reverse().map(v => element('li', {class: 'version-entry'},
           element('div', {}, element('strong', {text: v.label}), element('time', {class: 'note', datetime: v.createdAt, text: formatDate(v.createdAt)})),
-          element('button', {type: 'button', class: 'link', 'aria-label': `Предпросмотр: ${v.label}`, onclick: () => void previewVersion(v)}, 'Предпросмотр')))
+          canDownload ? element('button', {type: 'button', class: 'link', 'aria-label': `Предпросмотр: ${v.label}`, onclick: () => void previewVersion(v)}, 'Предпросмотр') : null))
         : [element('li', { class: 'note', text: 'Версий пока нет.' })]),
     );
   }

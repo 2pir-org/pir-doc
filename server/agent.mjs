@@ -2,11 +2,13 @@
 // ведёт ветки комментариев и сохраняет версии. Все записи агента — отслеживаемые изменения.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { SuperDocClient } from '@superdoc-dev/sdk';
-import { AGENT_ID } from './store.mjs';
+import { Editor } from 'superdoc/super-editor';
+import * as Y from 'yjs';
+import { isDiscussion, proposeChange } from './changes.mjs';
 
 export class AgentError extends Error {
   constructor(message, code = 'AGENT_ERROR') {
@@ -18,7 +20,8 @@ export class AgentError extends Error {
 const notFound = (what) => new AgentError(`Не найдено в документе: ${what}`, 'NOT_FOUND');
 
 export class AgentBridge {
-  constructor({ config, auth, store, log }) {
+  constructor({ config, auth, store, log, rooms }) {
+    this.rooms = rooms;
     this.config = config;
     this.auth = auth;
     this.store = store;
@@ -27,7 +30,21 @@ export class AgentBridge {
     // только после прослушивания (при SVOD_PORT=0 его выбирает система), поэтому
     // адрес берётся в момент использования, а не при создании моста.
     this.opened = new Map();
+    this.operations = new Map();
     this.clientPromise = null;
+  }
+
+  // У каждого документа своя очередь для всех MCP-сессий. Закрываем
+  // редактор после операции, чтобы не удерживать в памяти старые комнаты.
+  async run(id, operation) {
+    const previous = this.operations.get(id);
+    const pending = Promise.resolve(previous).catch(() => {}).then(async () => {
+      try { return await operation(); }
+      finally { await this.release(id); }
+    });
+    this.operations.set(id, pending);
+    try { return await pending; }
+    finally { if (this.operations.get(id) === pending) this.operations.delete(id); }
   }
 
   /**
@@ -116,8 +133,15 @@ export class AgentBridge {
   async seed(document) {
     await this.release(document.id);
     const doc = await this.open(document.id, { seed: this.store.sourcePath(document.id) });
-    const text = await doc.getText();
-    await this.release(document.id);
+    let text;
+    try {
+      text = await doc.getText();
+      const changes = await allItems(doc.trackChanges);
+      const comments = await allItems(doc.comments);
+      if (changes.length || comments.length) {
+        this.rooms.initializeThreads(document, room => restoreThreads(room, document.id, changes, comments));
+      }
+    } finally { await this.release(document.id); }
     document.seeded = true;
     this.store.touch(document);
     return text.length;
@@ -164,13 +188,15 @@ export class AgentBridge {
 
   async read(document) {
     const doc = await this.ensureRoom(document);
-    const [text, changes, comments] = [await doc.getText(), await doc.trackChanges.list(), await doc.comments.list()];
+    const text = await doc.getText();
+    const changes = await allItems(doc.trackChanges);
+    const comments = await allItems(doc.comments);
     return {
       document: { id: document.id, title: document.title },
       text,
-      suggestions: changes.items.map(suggestionView),
+      suggestions: changes.map(suggestionView),
       // открытые ветки; закрытые не мешают агенту, но и не требуют ответа
-      comments: comments.items.filter((c) => !c.trackedChange && c.status !== 'resolved').map(commentView),
+      comments: discussions(comments, changes),
     };
   }
 
@@ -185,28 +211,14 @@ export class AgentBridge {
     }));
   }
 
-  // заменить фрагмент; пояснение (если есть) крепится соседним неизменённым текстом —
-  // комментарий внутри самой правки редактор показывает строкой правки, а не текстом
   async suggestReplace(document, { find, replace, comment }) {
-    const doc = await this.ensureRoom(document);
-    const match = await this.#singleMatch(doc, find);
-    const anchor = this.#anchorBefore(match);
-    const result = await doc.replace({ target: match.target, text: replace, changeMode: 'tracked' });
-    if (!result?.receipt?.success) throw new AgentError('Движок документов не выполнил замену');
-    const commentId = comment ? (await this.#comment(doc, anchor, comment)).id : null;
-    return { replaced: find, with: replace, blockId: match.target.start?.blockId, commentId };
+    const change = await this.#propose(document, find, replace, comment, false);
+    return { replaced: find, with: replace, ...change };
   }
 
-  // вставить текст сразу после фрагмента; пояснение крепится к самому фрагменту
   async suggestInsert(document, { after, text, comment }) {
-    const doc = await this.ensureRoom(document);
-    const match = await this.#singleMatch(doc, after);
-    const end = match.target.end;
-    const point = { kind: 'selection', start: { kind: 'text', blockId: end.blockId, offset: end.offset }, end: { kind: 'text', blockId: end.blockId, offset: end.offset } };
-    const result = await doc.insert({ target: point, value: text, changeMode: 'tracked' });
-    if (!result?.receipt?.success) throw new AgentError('Движок документов не выполнил вставку');
-    const commentId = comment ? (await this.#comment(doc, match.target, comment)).id : null;
-    return { inserted: text, after, blockId: end.blockId, commentId };
+    const change = await this.#propose(document, after, text, comment, true);
+    return { inserted: text, after, ...change };
   }
 
   async addComment(document, { find, text }) {
@@ -226,29 +238,28 @@ export class AgentBridge {
   async resolve(document, { commentId }) {
     const doc = await this.ensureRoom(document);
     await doc.comments.patch({ id: commentId, status: 'resolved', changeMode: 'direct' });
-    const current = (await doc.comments.list()).items.find((c) => c.id === commentId);
+    const current = (await allItems(doc.comments)).find((c) => c.id === commentId);
     if (current?.status !== 'resolved') throw new AgentError('Движок документов не закрыл ветку');
     return { commentId, status: 'resolved' };
   }
 
   async listComments(document, { includeResolved = false }) {
     const doc = await this.ensureRoom(document);
-    const list = await doc.comments.list();
-    // служебные записи-привязки самих правок (trackedChange) веткой комментария не считаются
-    return list.items.filter((c) => !c.trackedChange && (includeResolved || c.status !== 'resolved')).map(commentView);
+    const list = await allItems(doc.comments);
+    return discussions(list, await allItems(doc.trackChanges), includeResolved);
   }
 
   async listSuggestions(document) {
     const doc = await this.ensureRoom(document);
-    return (await doc.trackChanges.list()).items.map(suggestionView);
+    return (await allItems(doc.trackChanges)).map(suggestionView);
   }
 
   // ---- служебное ----
 
   async #singleMatch(doc, pattern) {
-    const found = await doc.query.match({ select: { type: 'text', pattern, mode: 'contains' } });
+    const found = await doc.query.match({ select: { type: 'text', pattern, mode: 'contains', caseSensitive: true }, limit: 2 });
     if (!found.items.length) throw notFound(pattern);
-    if (found.items.length > 1) throw new AgentError(`Фрагмент встречается ${found.items.length} раза — укажите более длинный отрывок: ${pattern}`, 'AMBIGUOUS');
+    if (found.items.length > 1 || found.total > 1) throw new AgentError('Фрагмент встречается несколько раз. Укажите более длинный отрывок.', 'AMBIGUOUS');
     return found.items[0];
   }
 
@@ -256,13 +267,37 @@ export class AgentBridge {
     return match.target;
   }
 
-  // неизменённый текст того же абзаца перед фрагментом; если его нет — сам фрагмент
-  #anchorBefore(match) {
-    const { start } = match.target;
-    if (start.offset >= 4) {
-      return { kind: 'selection', start: { kind: 'text', blockId: start.blockId, offset: 0 }, end: { kind: 'text', blockId: start.blockId, offset: start.offset } };
+  async #propose(document, original, text, comment, insert) {
+    if (!document.seeded) await this.seed(document);
+    await this.release(document.id);
+    try {
+      return await this.rooms.changeAsAgent(document.id, async ydoc => {
+        // Исходный пакет задаёт стили и ресурсы, актуальный текст берётся из Yjs.
+        const events = [];
+        const editor = await Editor.open(readFileSync(this.store.sourcePath(document.id)), {
+          documentId: document.id, onCommentsUpdate: event => events.push(event),
+          ydoc, collaborationIsReady: true, isHeadless: true, isCommentsEnabled: true,
+          documentMode: 'suggesting', telemetry: {enabled: false},
+          user: {name: this.config.agentName, email: 'agent@svod.local'},
+        });
+        try {
+          const api = editor.doc;
+          const match = await this.#singleMatch(api, original);
+          events.length = 0;
+          proposeChange(editor, {target: match.target, original, text, insert});
+          const edits = events.filter(e => e.type === 'trackedChange' && e.event === 'add');
+          if (edits.length !== 1 || !edits[0].changeId) throw new AgentError('Не удалось оформить предложение одной правкой.');
+          const [edit] = edits;
+          const target = {kind: 'trackedChange', trackedChangeId: edit.changeId, side: text ? 'inserted' : 'deleted'};
+          const note = comment && api.comments.create({target, text: comment}, {changeMode: 'direct'});
+          publishThread(ydoc, document.id, edit, events, note, comment);
+          return {blockId: match.target.start.blockId, changeId: edit.changeId, commentId: note?.id ?? null};
+        } finally { editor.destroy(); }
+      });
+    } catch (error) {
+      if (error instanceof AgentError) throw error;
+      throw new AgentError(error.message);
     }
-    return match.target;
   }
 
   async #comment(doc, target, text) {
@@ -272,15 +307,105 @@ export class AgentBridge {
   }
 }
 
-function commentView(c) {
-  return { id: c.id, parentId: c.parentCommentId ?? null, author: c.creatorName, text: c.text, anchoredText: c.anchoredText, status: c.status, createdAt: c.createdTime ? new Date(c.createdTime).toISOString() : null };
+async function allItems(directory) {
+  const items = [];
+  for (;;) {
+    const page = await directory.list({offset: items.length, limit: 100});
+    items.push(...page.items);
+    if (!page.items.length || items.length >= page.total) return items;
+  }
+}
+
+// В файле Word удалённая и вставленная части одной замены имеют собственные
+// адреса. Комментарий может указывать на любую из них, карточка в комнате одна.
+function restoreThreads(room, documentId, changes, comments) {
+  const rows = room.getArray('comments');
+  const imported = new Map();
+  if (changes.length) {
+    for (const node of room.getXmlFragment('supereditor').createTreeWalker(n => n instanceof Y.XmlText)) {
+      for (const {attributes} of node.toDelta()) {
+        for (const type of ['trackInsert', 'trackDelete']) {
+          const mark = attributes?.[type];
+          if (mark?.id && mark.sourceId != null) imported.set('word:' + type + ':' + mark.sourceId, mark.id);
+        }
+      }
+    }
+  }
+  const existing = new Map(rows.toArray().map(row => [row.get('commentId'), row]));
+  const parents = new Map();
+  const types = new Map([
+    ['replacement', 'both'], ['insertion', 'insert'], ['insert', 'insert'],
+    ['deletion', 'delete'], ['delete', 'delete'],
+  ]);
+  for (const change of changes) {
+    const type = types.get(change.type);
+    if (!type) continue;
+    const id = imported.get(change.id) ?? change.id;
+    for (const key of revisionKeys(change)) parents.set(key, id);
+    if (existing.has(id)) continue;
+    rows.push([new Y.Map(Object.entries({
+      commentId: id, documentId, trackedChange: true, isInternal: false,
+      trackedChangeType: type,
+      trackedChangeText: change.insertedText ?? change.excerpt, deletedText: change.deletedText,
+      creatorName: change.author, creatorEmail: change.authorEmail, createdTime: change.date,
+    }))]);
+  }
+  for (const item of comments) {
+    const row = existing.get(item.id);
+    if (!row || !isDiscussion(item)) continue;
+    if (item.text && !row.get('commentText')) row.set('commentText', escapeHtml(item.text));
+    const parent = parents.get(item.trackedChangeLink?.trackedChangeId);
+    if (!parent || item.id === parent) continue;
+    row.set('trackedChangeParentId', parent);
+    row.set('trackedChange', false);
+  }
+}
+
+function escapeHtml(text) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+// В браузере события редактора переносит в Yjs панель комментариев.
+// В серверном редакторе нет панели, сохраняем те же записи в комнате.
+function publishThread(ydoc, documentId, edit, events, note, comment) {
+  const rows = [{
+    commentId: edit.changeId, trackedChange: true, isInternal: false, documentId,
+    trackedChangeType: edit.trackedChangeType, trackedChangeText: edit.trackedChangeText,
+    deletedText: edit.deletedText, creatorName: edit.author, creatorEmail: edit.authorEmail,
+    createdTime: edit.date,
+  }];
+  if (comment) {
+    const linked = events.find(e => e.type === 'update' && e.comment?.commentId === note?.id)?.comment;
+    if (!linked || linked.trackedChangeParentId !== edit.changeId) {
+      throw new AgentError('Не удалось связать правку с пояснением.');
+    }
+    rows.push({...linked, documentId, fileId: documentId, trackedChange: false, commentText: escapeHtml(comment)});
+  }
+  ydoc.getArray('comments').push(rows.map(row => new Y.Map(Object.entries(row))));
+}
+
+function revisionKeys(change) {
+  const keys = [change.id];
+  const {insert, delete: removed} = change.wordRevisionIds ?? {};
+  if (insert != null) keys.push('word:trackInsert:' + insert);
+  if (removed != null) keys.push('word:trackDelete:' + removed);
+  return keys;
+}
+
+function discussions(comments, changes, includeResolved = false) {
+  // После импорта ссылка на удалённую часть тоже ведёт к общей замене.
+  const ids = new Map();
+  for (const change of changes) for (const key of revisionKeys(change)) ids.set(key, change.id);
+  return comments.filter(c => isDiscussion(c) && (includeResolved || c.status !== 'resolved')).map(c => {
+    const ref = c.trackedChangeLink?.trackedChangeId;
+    const text = ref && c.creatorEmail === 'agent@svod.local'
+      ? c.text?.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&') : c.text;
+    return { id: c.id, parentId: c.parentCommentId ?? null, author: c.creatorName, text,
+      changeId: ids.get(ref) ?? ref, anchoredText: c.anchoredText, status: c.status,
+      createdAt: c.createdTime ? new Date(c.createdTime).toISOString() : null };
+  });
 }
 
 function suggestionView(c) {
   return { id: c.id, type: c.type, author: c.author, excerpt: c.excerpt, date: c.date };
-}
-
-// агент допущен к документу?
-export function agentMay(store, document) {
-  return document.members[AGENT_ID] === 'suggester';
 }

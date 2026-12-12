@@ -1,11 +1,12 @@
 # Образ «Свода»: сборка страниц и сервер на Node.js, данные — в томе /data.
-# Всё работает внутри контура: редактор, комнаты, движок документов и MCP — в одном процессе на одном порту.
+# Редактор, комнаты и MCP доступны на одном порту. Движок документов запускается внутри контейнера.
 
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY vite.config.mjs ./
+COPY server/changes.mjs ./server/
 COPY web ./web
 RUN npx vite build
 

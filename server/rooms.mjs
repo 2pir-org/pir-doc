@@ -17,6 +17,8 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       if (existsSync(file)) Y.applyUpdate(document, new Uint8Array(readFileSync(file)));
     },
     async onStoreDocument({ documentName, document }) {
+      // Последнее отключение может прийти уже после удаления документа.
+      if (!store.getDocument(documentName)) return;
       const file = store.roomPath(documentName);
       const update = Y.encodeStateAsUpdate(document);
       writeFileSync(`${file}.tmp`, update);
@@ -47,6 +49,42 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   });
 
   return {
+    // Во время импорта документ уже открыт движком, но ещё не опубликован.
+    initializeThreads(document, hydrate) {
+      const live = hocuspocus.documents.get(document.id);
+      if (!live || document.seeded) throw new Error('Комната для импорта не открыта.');
+      live.transact(() => hydrate(live));
+    },
+    // Вносим проверенную правку и пояснение в комнату одним обновлением.
+    // Пока движок открывает копию, другой участник мог изменить оригинал.
+    async changeAsAgent(id, prepare) {
+      // При загрузке из Paralegal агент сам владеет документом.
+      const allowed = () => store.hasRole(store.roleIn(store.getDocument(id), AGENT_ID), 'suggester');
+      if (!allowed()) throw new Error('Агент не допущен к документу.');
+      const connection = await hocuspocus.openDirectConnection(id);
+      const live = connection.document;
+      const draft = new Y.Doc();
+      let changed = false;
+      const onUpdate = () => { changed = true; };
+      try {
+        live.on('update', onUpdate);
+        const base = Y.encodeStateVector(live);
+        Y.applyUpdate(draft, Y.encodeStateAsUpdate(live));
+        if (!draft.getXmlFragment('supereditor').length) throw new Error('Комната документа ещё не готова.');
+        const result = await prepare(draft);
+        const delta = Y.encodeStateAsUpdate(draft, base);
+        await connection.transact(room => {
+          if (!allowed()) throw new Error('Доступ агента отозван.');
+          if (changed) throw new Error('Документ изменился. Прочитайте его ещё раз.');
+          Y.applyUpdate(room, delta);
+        });
+        return result;
+      } finally {
+        live.off('update', onUpdate);
+        draft.destroy();
+        await connection.disconnect();
+      }
+    },
     async close() {
       await hocuspocus.destroy().catch(() => {});
       sockets.close();

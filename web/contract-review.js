@@ -1,3 +1,5 @@
+import {proposeChange} from '../server/changes.mjs';
+
 // Ссылка из заключения живёт в текущей вкладке. Текст замечания читается
 // тем же защищённым маршрутом, которым пользуется экран проверки.
 const contractsApi = '/paralegal-plugins/contracts/api/reports/';
@@ -311,7 +313,6 @@ export function mountContractReview({superdoc, context, links, mode, switchMode,
       ({claim} = await links.lock(ref, sourceSha));
       mode.value = 'suggesting';
       switchMode();
-      let result;
       let before;
       let after;
       let blockId;
@@ -329,7 +330,8 @@ export function mountContractReview({superdoc, context, links, mode, switchMode,
         if (before === null || before !== normalize(left + right)) throw new Error('Поставьте курсор в текстовый абзац договора.');
         after = normalize(left + finding.suggestion + right);
         const target = {kind: 'selection', start: point, end: point, story: caret.target?.story};
-        result = await api.insert({target, value: finding.suggestion}, {changeMode: 'tracked'});
+        const result = await api.insert({target, value: finding.suggestion}, {changeMode: 'tracked'});
+        if (!(result?.receipt?.success ?? result?.success)) throw new Error('Редактор не внёс правку. Сверьте текущий текст договора.');
       } else {
         const {item, revision} = match();
         if (item.target.start.blockId !== boundBlock) throw new Error('Пункт переместился. Откройте замечание ещё раз.');
@@ -337,9 +339,8 @@ export function mountContractReview({superdoc, context, links, mode, switchMode,
         before = blockText(activeEditor, blockId);
         if (before === null || !before.includes(normalize(searchable))) throw new Error('Не удалось подтвердить абзац договора.');
         after = normalize(before.replace(normalize(searchable), () => finding.suggestion));
-        result = await api.replace({target: item.target, text: finding.suggestion}, {changeMode: 'tracked', expectedRevision: revision});
+        proposeChange(activeEditor, {target: item.target, original: searchable, text: finding.suggestion, revision});
       }
-      if (!(result?.receipt?.success ?? result?.success)) throw new Error('Редактор не внёс правку. Сверьте текущий текст договора.');
       done = true;
       apply.textContent = 'Правка внесена';
       const ids = [...trackedIds(api)].filter(id => !existing.has(id));

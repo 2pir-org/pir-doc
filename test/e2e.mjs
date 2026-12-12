@@ -1,7 +1,7 @@
 // Сквозная проверка «Свода» по приёмке ТЗ (пункт 11): два сотрудника и агент на одном DOCX.
 // Запуск: node test/e2e.mjs   (нужен Chromium: путь в SVOD_CHROME, иначе ищется в кэше Playwright)
 import { chromium } from 'playwright-core';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -66,6 +66,12 @@ await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { req
 const tool = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); if (r.isError) throw new Error(r.content[0].text); return JSON.parse(r.content[0].text); };
 
 try {
+  const assets = resolve('web/dist/assets');
+  const bundle = readdirSync(assets).filter(name => name.endsWith('.js')).map(name => readFileSync(join(assets, name), 'utf8')).join('\n');
+  check('диалоги ссылки, цвета и поиска команд переведены в собранном редакторе',
+    ['Якорь на странице', 'Перейти к закладке ', 'Сведения о ссылке', 'Изменить ссылку', 'Добавить ссылку', ' Удалить ', ' Нет ', 'Свои цвета', 'Команды не найдены']
+      .every(label => bundle.includes(label)) &&
+    !/"(?:Page anchor|Go to |Link details|Edit link|Add link| Remove | None |Custom colors|Searching:|No matching commands)"/u.test(bundle));
   // ---- 1. документ и агент ----
   const document = store.createDocument({ title: 'Договор поставки № 17', ownerId: anna.id, tempDocx: resolve('test/fixtures/contract.docx') });
   await app.agent.seed(document);
@@ -89,8 +95,80 @@ try {
   });
   check('владелец видит правку агента как отслеживаемую (вставленный текст отмечен)', await until(() => showsChange(a.page), 'правка в первом окне'));
   check('владелец видит пояснение агента', await until(async () => (await pageText(a.page)).includes('СРОК-ПО-ШАБЛОНУ'), 'пояснение в первом окне'));
+  const termCard = page => page.locator('.comments-dialog', {hasText: 'СРОК-ПО-ШАБЛОНУ'}).first();
+  const card = await termCard(a.page).innerText();
+  check('замена с пояснением в одной русской карточке', card.includes('Замена ') &&
+    card.includes('10 (десяти) рабочих дней') && card.includes('30 (тридцать) календарных дней') &&
+    !/Replaced|[AP]M\b/u.test(card));
+  check('срок нельзя принять частично', (await tool('list_suggestions', {document_id: document.id})).length === 1);
   check('владелец видит вопрос агента', (await pageText(a.page)).includes('ВОПРОС-АГЕНТА'));
   await a.page.screenshot({ path: join(dataDir, '1-owner.png') });
+
+  // Открываем именно выгрузку из браузера в новой комнате.
+  if (!await a.page.isVisible('#download')) await a.page.click('#doc-more summary');
+  const [firstDownload] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#download')]);
+  const firstFile = join(dataDir, 'one-change.docx');
+  await firstDownload.saveAs(firstFile);
+  const firstXml = execFileSync('unzip', ['-p', firstFile, 'word/document.xml'], {encoding: 'utf8'});
+  check('браузер выгрузил одну пару удаления и вставки', firstXml.match(/<w:ins /gu)?.length === 1 && firstXml.match(/<w:del /gu)?.length === 1);
+  const copy = store.createDocument({title: 'Повторный импорт', ownerId: anna.id, tempDocx: firstFile});
+  await app.agent.seed(copy);
+  const imported = await openPage(anna, '/doc.html?id=' + copy.id);
+  await waitReady(imported.page);
+  check('пояснение видно на правке после импорта DOCX', await until(async () =>
+    await termCard(imported.page).isVisible() && (await termCard(imported.page).innerText()).includes('Замена '), 'повторный импорт'));
+  await termCard(imported.page).locator('.tracked-change').first().click();
+  await termCard(imported.page).locator('[data-comment-action="reject"]').first().click({timeout: 10000});
+  check('отклонение одним нажатием возвращает исходный срок', await until(async () =>
+    (await docApi(imported.page, 'trackChanges.list', {})).total === 0 &&
+    (await pageText(imported.page)).includes('10 (десяти) рабочих дней'), 'единое отклонение'));
+  await imported.context.close();
+
+  const separate = store.createDocument({title: 'Вставка и удаление', ownerId: anna.id,
+    tempDocx: resolve('test/fixtures/contract.docx')});
+  await app.agent.seed(separate);
+  store.setMember(separate, 'agent', 'suggester');
+  await tool('suggest_replacement', {document_id: separate.id, find: '10 (десяти) рабочих дней', replace: '', comment: 'УДАЛЕНИЕ-СРОКА'});
+  await tool('suggest_insertion', {document_id: separate.id, after: 'неустойку', text: ' по договору', comment: 'ДОБАВЛЕНИЕ-ССЫЛКИ'});
+  const saved = await app.agent.snapshot(separate.id, dataDir);
+  await app.agent.release(separate.id);
+  const separateCopy = store.createDocument({title: 'Импорт отдельных правок', ownerId: anna.id, tempDocx: saved});
+  await app.agent.seed(separateCopy);
+  const singles = await openPage(anna, '/doc.html?id=' + separateCopy.id);
+  await waitReady(singles.page);
+  for (const [note, phrase] of [['УДАЛЕНИЕ-СРОКА', '10 (десяти) рабочих дней'], ['ДОБАВЛЕНИЕ-ССЫЛКИ', 'по договору']]) {
+    const dialog = singles.page.locator('.comments-dialog', {hasText: note}).first();
+    check('после импорта пояснение в карточке ' + note, await until(async () =>
+      await dialog.isVisible() && (await dialog.locator('.tracked-change').first().innerText()).includes(phrase), note));
+  }
+  await singles.context.close();
+
+  // Проверка договора использует собственную кнопку внесения правки.
+  const review = store.createDocument({title: 'Проверка', ownerId: anna.id,
+    tempDocx: resolve('test/fixtures/contract.docx'), reviewKey: 'a'.repeat(64)});
+  await app.agent.seed(review);
+  const report = await openPage(anna, '/');
+  await report.page.route('**/paralegal-plugins/contracts/api/reports/run-test', route => route.fulfill({json: {
+    reviewKey: review.reviewKey, input: {sha256: review.source.sha256},
+    ruleSection: {items: [{id: 'term', location: {clause: '2.1'},
+      quote: 'Поставщик обязуется поставить товар в течение 10 (десяти) рабочих дней с даты получения предварительной оплаты.',
+      suggestion: 'Поставщик обязуется поставить товар в течение 30 (тридцать) календарных дней с даты получения предварительной оплаты.'}]},
+  }}));
+  await report.page.evaluate(documentId => sessionStorage.setItem('paralegal-document-review:test', JSON.stringify({
+    runId: 'run-test', findingId: 'term', documentId, expiresAt: Date.now() + 60_000,
+  })), review.id);
+  await report.page.goto(base + '/doc.html?id=' + review.id + '&review=test');
+  await waitReady(report.page);
+  await report.page.click('#contract-review-apply', {timeout: 10000});
+  check('замечание из заключения связано ровно с одной правкой', await until(async () =>
+    store.getDocument(review.id).reviewLinks?.[0]?.ids.length === 1 &&
+    (await docApi(report.page, 'trackChanges.list', {})).total === 1, 'правка из заключения'),
+    await report.page.locator('#contract-review-status').innerText());
+  await report.page.click('#contract-review-accept', {timeout: 10000});
+  check('единое решение из заключения', await until(async () =>
+    (await docApi(report.page, 'trackChanges.list', {})).total === 0 &&
+    store.getDocument(review.id).reviewLinks?.[0]?.status === 'accepted', 'принятие из заключения'));
+  await report.context.close();
 
   // ---- 4. приглашение и второй сотрудник с правом предложений ----
   const inviteToken = store.createInvite({ documentId: document.id, role: 'suggester', createdBy: anna.id });
@@ -133,10 +211,16 @@ try {
   await docApi(a.page, 'trackChanges.decide', { decision: 'accept', target: { kind: 'id', id: accepted.id } });
   const rejected = state.suggestions.find((s) => s.author === 'Борис Смирнов');
   await docApi(a.page, 'trackChanges.decide', { decision: 'reject', target: { kind: 'id', id: rejected.id } });
-  check('агент видит решения первого: правок стало меньше', await until(async () => (await tool('list_suggestions', { document_id: document.id })).length < before, 'решения по правкам', 30_000), `было ${before}`);
+  check('после двух решений нет незакрытых фрагментов', before === 2 && await until(async () => {
+    const current = await tool('read_document', {document_id: document.id});
+    return current.suggestions.length === 0 && current.text.includes('30 (тридцать) календарных дней');
+  }, 'решения по правкам', 30_000));
   check('второй видит отклонение своего ввода', await until(async () => !(await pageText(bPage)).includes('Проверено Борисом.'), 'отклонение во втором окне', 30_000));
 
   // ---- 8. версии и выгрузка ----
+  await tool('suggest_replacement', {document_id: document.id, find: 'предварительной оплаты', replace: 'первого платежа'});
+  check('новая правка поступила в открытую комнату', await until(async () =>
+    (await docApi(a.page, 'trackChanges.list', {})).total === 1, 'новая правка'));
   await a.page.click('#panel-toggle');
   await a.page.click('#save-version');
   check('версия сохранена из интерфейса', await until(async () => (await a.page.locator('#versions .version-entry button').count()) === 1, 'версия в панели', 30_000));
@@ -155,6 +239,17 @@ try {
   await clean.saveAs(cleanFile);
   check('чистовик без разметки правок, документ в комнате не изменился', !xml(cleanFile).includes('<w:del ') && !xml(cleanFile).includes('<w:ins ') && (await tool('read_document', { document_id: document.id })).suggestions.length === final);
   check('исходный файл не изменён', readFileSync(store.sourcePath(document.id)).equals(readFileSync(resolve('test/fixtures/contract.docx'))));
+  const viewer = store.createUser({name: 'Ольга Соколова'}).user;
+  store.setMember(document, viewer.id, 'viewer');
+  const observer = await openPage(viewer, '/doc.html?id=' + document.id);
+  await waitReady(observer.page);
+  await observer.page.click('#panel-toggle');
+  await observer.page.waitForSelector('#versions .version-entry');
+  check('наблюдатель видит водяной знак и список без выгрузки файлов', await observer.page.locator('.viewer-mark span').first().isVisible() &&
+    (await observer.page.locator('.viewer-mark').textContent()).includes(viewer.name) &&
+    await observer.page.evaluate(() => ['download','download-final','share-document'].every(id => document.getElementById(id).hidden) &&
+      !document.querySelector('#versions button')));
+  await observer.context.close();
 
   // ---- 9. пользователь без доступа ----
   const stranger = store.createUser({ name: 'Посторонний' }).user;
@@ -173,13 +268,14 @@ try {
   await bContext.close();
   await a.context.close();
 } catch (error) {
-  check('сквозная проверка завершена без исключений', false, String(error?.stack ?? error).slice(0, 400));
+  check('сквозная проверка завершена без исключений', false, String(error?.stack ?? error).slice(0, 1000));
 } finally {
   await mcp.close().catch(() => {});
   await browser.close();
   await app.close();
   const failed = results.filter((r) => !r.ok);
   console.log(`\nитог: ${results.length - failed.length} из ${results.length} проверок пройдено`);
+  console.log(`# tests ${results.length}\n# fail ${failed.length}`);
   if (process.env.KEEP_E2E_DATA) console.log(`данные прогона: ${dataDir}`); else rmSync(dataDir, { recursive: true, force: true });
   process.exit(failed.length ? 1 : 0);
 }
