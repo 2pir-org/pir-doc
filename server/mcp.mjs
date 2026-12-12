@@ -13,6 +13,10 @@ class ToolError extends Error {}
 
 const documentId = z.string().min(1).describe('id документа — из list_documents');
 const text = (name) => z.string().min(1).describe(name);
+const address = {
+  blockId: z.string().min(1).max(240).optional().describe('Абзац из find_text, обязателен при выборе позиции'),
+  start: z.number().int().nonnegative().optional().describe('Позиция в этом абзаце из find_text'),
+};
 const ok = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 1) }] });
 const fail = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
 
@@ -44,26 +48,26 @@ export function buildMcpServer(ctx) {
 
   server.registerTool('find_text', {
     title: 'Найти текст',
-    description: 'Проверяет, что фрагмент есть в документе, и показывает контекст. Несколько совпадений — уточните отрывок.',
+    description: 'Проверяет, что фрагмент есть в документе, и показывает контекст. При нескольких совпадениях передайте blockId и start нужной строки.',
     inputSchema: { document_id: documentId, text: text('Искомый отрывок (точно как в документе)') },
   }, async (a) => run(a.document_id, (d) => ctx.agent.find(d, a.text)));
 
   server.registerTool('suggest_replacement', {
     title: 'Предложить замену',
     description: 'Заменяет фрагмент как отслеживаемое изменение (предложение): человек принимает или отклоняет его в редакторе. Не переписывает текст молча.',
-    inputSchema: { document_id: documentId, find: text('Что заменить (точный отрывок)'), replace: z.string().describe('Предлагаемый текст; пустая строка — удалить фрагмент'), comment: z.string().max(2000).optional().describe('Пояснение предложения: станет комментарием у правки') },
+    inputSchema: { document_id: documentId, ...address, find: text('Точный отрывок или смежные абзацы через перенос строки, по одному новому на каждый исходный'), replace: z.string().describe('Предлагаемый текст; пустая строка — удалить фрагмент'), comment: z.string().max(2000).optional().describe('Пояснение предложения: станет комментарием у правки') },
   }, async (a) => run(a.document_id, (d) => ctx.agent.suggestReplace(d, a)));
 
   server.registerTool('suggest_insertion', {
     title: 'Предложить вставку',
     description: 'Вставляет текст сразу после указанного отрывка как отслеживаемое изменение.',
-    inputSchema: { document_id: documentId, after: text('Отрывок, после которого вставить (точный)'), text: text('Вставляемый текст'), comment: z.string().max(2000).optional().describe('Пояснение: станет комментарием у вставки') },
+    inputSchema: { document_id: documentId, ...address, after: text('Отрывок, после которого вставить (точный)'), text: text('Вставляемый текст'), comment: z.string().max(2000).optional().describe('Пояснение: станет комментарием у вставки') },
   }, async (a) => run(a.document_id, (d) => ctx.agent.suggestInsert(d, a)));
 
   server.registerTool('add_comment', {
     title: 'Прокомментировать фрагмент',
     description: 'Оставляет комментарий к фрагменту документа (новая ветка).',
-    inputSchema: { document_id: documentId, find: text('Фрагмент, к которому комментарий'), text: text('Текст комментария') },
+    inputSchema: { document_id: documentId, ...address, find: text('Фрагмент, к которому комментарий'), text: text('Текст комментария') },
   }, async (a) => run(a.document_id, (d) => ctx.agent.addComment(d, a)));
 
   server.registerTool('reply_to_comment', {

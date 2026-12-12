@@ -1,4 +1,4 @@
-import {proposeChange} from '../server/changes.mjs';
+import {proposeChange, matchParagraphs, prepareParagraphs} from '../server/changes.mjs';
 
 // Ссылка из заключения живёт в текущей вкладке. Текст замечания читается
 // тем же защищённым маршрутом, которым пользуется экран проверки.
@@ -65,6 +65,10 @@ export function clauseParagraphs(editor, clause) {
 }
 
 export function findConfirmedQuote(editor, quote, clause, {partial = false} = {}) {
+  if (quote.includes('\n') && !partial) {
+    const blocks = matchParagraphs(editor, quote, {clause});
+    return {item: blocks[0], blocks};
+  }
   const paragraphs = clauseParagraphs(editor, clause);
   const comparable = normalize(quote);
   const matching = paragraphs.filter(paragraph => partial ? paragraph.text.includes(comparable) : paragraph.text === comparable);
@@ -100,6 +104,35 @@ function blockText(editor, id) {
   return blocks.length === 1 ? blocks[0].text : null;
 }
 
+// Общее решение для замечания из заключения и вручную собранной группы.
+// Один шаг отмены даже при разных авторах и разных абзацах.
+function transactWithUndo(undoManager, origin, change) {
+  undoManager?.stopCapturing();
+  const depth = undoManager?.undoStack.length;
+  try {
+    if (undoManager && origin) undoManager.doc.transact(change, origin);
+    else change();
+  } catch (error) {
+    if (undoManager && undoManager.undoStack.length > depth) undoManager.undo();
+    throw error;
+  } finally { undoManager?.stopCapturing(); }
+}
+
+export function decideTogether(editor, ids, decision, undoManager, origin) {
+  const available = trackedIds(editor.doc);
+  if (!ids.length || ids.some(id => !available.has(id))) {
+    throw new Error('Состав правок изменился. Откройте список заново.');
+  }
+  const decide = () => {
+    for (const id of ids) {
+      const result = editor.doc.trackChanges.decide({decision, target: {kind: 'id', id}});
+      if (!(result?.receipt?.success ?? result?.success)) throw new Error('Не удалось обработать все фрагменты правки. Сверьте пункт договора.');
+    }
+  };
+  if (ids.length > 1 && (!undoManager || !origin)) throw new Error('Групповые решения требуют синхронизации документа.');
+  transactWithUndo(undoManager, origin, decide);
+}
+
 const statusText = {
   pending: 'Правка ожидает решения.',
   accepted: 'Правка принята.',
@@ -132,11 +165,15 @@ export function watchReviewLinks(documentId, editor, canEdit, api, versions, und
     if (syncing) return;
     syncing = true;
     try {
-      if (retry) {
-        await save(retry);
-        retry = undefined;
-      }
       links = await api(path);
+      if (retry && links.some(item => sameFinding(item, retry))) retry = undefined;
+      if (retry) {
+        try { await save(retry); retry = undefined; }
+        catch { /* Параллельно сервер восстанавливает запись из комнаты. */ }
+      }
+      for (const link of links) {
+        if (link.createdBy === versions.userId && versions.journal.has(link.claim)) versions.journal.delete(link.claim);
+      }
       if (canEdit && (restored.size || links.some(item => item.status === 'pending'))) {
         const ids = trackedIds(editor.doc);
         for (const link of links) {
@@ -154,7 +191,8 @@ export function watchReviewLinks(documentId, editor, canEdit, api, versions, und
             if (restored.get(key) === undo) restored.delete(key);
           }
           if (link.status !== 'pending' || !versions.includes(link.version) || hasChanges) continue;
-          const text = blockText(editor, link.blockId);
+          const values = (link.blockIds || [link.blockId]).map(id => blockText(editor, id));
+          const text = values.includes(null) ? null : values.join('\n');
           const status = text === link.after ? 'accepted' : text === link.before ? 'rejected' : 'mixed';
           await recordStatus(link, status);
         }
@@ -198,27 +236,24 @@ export function watchReviewLinks(documentId, editor, canEdit, api, versions, und
     subscribe(listener) { listeners.add(listener); publish(); },
     lock: (ref, sourceSha) => api(path, {method: 'POST', body: {runId: ref.runId, findingId: ref.findingId, sourceSha, status: 'reserve'}}),
     release: (ref, claim) => api(path, {method: 'POST', body: {runId: ref.runId, findingId: ref.findingId, claim, status: 'release'}}),
-    async add(link) {
-      retry = {...link, version: versions.current()};
-      await save(retry);
-      retry = undefined;
+    // Данные восстановления и текст отправляются одним обновлением Yjs.
+    apply(edit) {
+      transactWithUndo(undoManager, transactionOrigin, () => {
+        const link = edit();
+        if (!link.ids.length || link.ids.length > 200 || link.before === link.after ||
+            link.before.length > 32000 || link.after.length > 32000) throw new Error('Не удалось однозначно определить правку. Сверьте пункт.');
+        retry = {...link, version: versions.current(), journaled: true};
+        versions.journal.set(link.claim, retry);
+        if (link.ids.length > 1) versions.groups.set(link.ids[0], link.ids);
+      });
+      return save(retry).then(link => {
+        versions.journal.delete(link.claim);
+        retry = undefined;
+        return link;
+      });
     },
     async decide(link, decision) {
-      undoManager?.stopCapturing();
-      const decideFragments = () => {
-        for (const id of link.ids) {
-          if (!trackedIds(editor.doc).has(id)) continue;
-          const result = editor.doc.trackChanges.decide({decision, target: {kind: 'id', id}});
-          if (!(result?.receipt?.success ?? result?.success)) throw new Error('Не удалось обработать все фрагменты правки. Сверьте пункт договора.');
-        }
-      };
-      try {
-        // Одна транзакция Yjs объединяет решения по фрагментам в одну отмену.
-        if (undoManager && transactionOrigin) undoManager.doc.transact(decideFragments, transactionOrigin);
-        else decideFragments();
-      } finally {
-        undoManager?.stopCapturing();
-      }
+      decideTogether(editor, link.ids, decision, undoManager, transactionOrigin);
       await refresh();
     },
   };
@@ -313,41 +348,54 @@ export function mountContractReview({superdoc, context, links, mode, switchMode,
       ({claim} = await links.lock(ref, sourceSha));
       mode.value = 'suggesting';
       switchMode();
-      let before;
-      let after;
-      let blockId;
-      const existing = trackedIds(api);
-      if (insert) {
-        const caret = api.selection.current({});
-        const segment = caret.target?.segments?.[0];
-        if (!cursorChosen || !caret.empty || !segment) throw new Error('Поставьте курсор в текст договора без выделения.');
-        const point = {kind: 'text', blockId: segment.blockId, offset: segment.range.start};
-        const {$from} = activeEditor.state.selection;
-        const left = $from.parent.textBetween(0, $from.parentOffset);
-        const right = $from.parent.textBetween($from.parentOffset, $from.parent.content.size);
-        blockId = point.blockId;
-        before = blockText(activeEditor, blockId);
-        if (before === null || before !== normalize(left + right)) throw new Error('Поставьте курсор в текстовый абзац договора.');
-        after = normalize(left + finding.suggestion + right);
-        const target = {kind: 'selection', start: point, end: point, story: caret.target?.story};
-        const result = await api.insert({target, value: finding.suggestion}, {changeMode: 'tracked'});
-        if (!(result?.receipt?.success ?? result?.success)) throw new Error('Редактор не внёс правку. Сверьте текущий текст договора.');
-      } else {
-        const {item, revision} = match();
-        if (item.target.start.blockId !== boundBlock) throw new Error('Пункт переместился. Откройте замечание ещё раз.');
-        blockId = boundBlock;
-        before = blockText(activeEditor, blockId);
-        if (before === null || !before.includes(normalize(searchable))) throw new Error('Не удалось подтвердить абзац договора.');
-        after = normalize(before.replace(normalize(searchable), () => finding.suggestion));
-        proposeChange(activeEditor, {target: item.target, original: searchable, text: finding.suggestion, revision});
-      }
+      const pending = links.apply(() => {
+        let before;
+        let after;
+        let blockId;
+        let blockIds;
+        const existing = trackedIds(api);
+        if (insert) {
+          const caret = api.selection.current({});
+          const segment = caret.target?.segments?.[0];
+          if (!cursorChosen || !caret.empty || !segment) throw new Error('Поставьте курсор в текст договора без выделения.');
+          const point = {kind: 'text', blockId: segment.blockId, offset: segment.range.start};
+          const {$from} = activeEditor.state.selection;
+          const left = $from.parent.textBetween(0, $from.parentOffset);
+          const right = $from.parent.textBetween($from.parentOffset, $from.parent.content.size);
+          blockId = point.blockId;
+          before = blockText(activeEditor, blockId);
+          if (before === null || before !== normalize(left + right)) throw new Error('Поставьте курсор в текстовый абзац договора.');
+          after = normalize(left + finding.suggestion + right);
+          const target = {kind: 'selection', start: point, end: point, story: caret.target?.story};
+          const result = api.insert({target, value: finding.suggestion}, {changeMode: 'tracked'});
+          if (!(result?.receipt?.success ?? result?.success)) throw new Error('Редактор не внёс правку. Сверьте текущий текст договора.');
+        } else {
+          const {item, revision, blocks} = match();
+          if (item.target.start.blockId !== boundBlock) throw new Error('Пункт переместился. Откройте замечание ещё раз.');
+          blockId = boundBlock;
+          if (blocks) {
+            const actions = prepareParagraphs(activeEditor, blocks, finding.suggestion);
+            blockIds = blocks.map(block => block.target.start.blockId);
+            before = blocks.map(b => normalize(b.full)).join('\n');
+            after = (blocks[0].full.slice(0, item.target.start.offset) + finding.suggestion)
+              .split(/\r?\n/u).map(normalize).join('\n');
+            for (const action of actions) action();
+          } else {
+            before = blockText(activeEditor, blockId);
+            if (before === null || !before.includes(normalize(searchable))) throw new Error('Не удалось подтвердить абзац договора.');
+            after = normalize(before.replace(normalize(searchable), () => finding.suggestion));
+            proposeChange(activeEditor, {target: item.target, original: searchable, text: finding.suggestion, revision});
+          }
+        }
+        const ids = [...trackedIds(api)].filter(id => !existing.has(id));
+        return {runId: ref.runId, findingId: ref.findingId, sourceSha, blockId, ...(blockIds && {blockIds}), ids, before, after, claim, status: 'pending'};
+      });
       done = true;
       apply.textContent = 'Правка внесена';
-      const ids = [...trackedIds(api)].filter(id => !existing.has(id));
-      await links.add({runId: ref.runId, findingId: ref.findingId, sourceSha, blockId, ids, before, after, claim, status: 'pending'});
+      await pending;
       onChange();
     } catch (error) {
-      show(done ? 'Правка внесена. Связь с заключением пока не сохранена. ' + error.message : error.message);
+      if (!linked) show(done ? 'Правка внесена. Проверяем связь с заключением…' : error.message);
       apply.disabled = done || !insert;
     } finally {
       if (claim && !done) void links.release(ref, claim).catch(() => {});

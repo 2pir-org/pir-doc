@@ -6,9 +6,10 @@ import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
 import { api, apiUrl, avatar, confirmAction, element, formatDate, initials, ROLE_NAMES } from './shared.js';
 import { mountInvitations } from './invitations.js';
-import { bindContractRecheck, listTrackedChanges, mountContractReview, readContractReview, watchReviewLinks } from './contract-review.js';
+import { decideTogether, bindContractRecheck, listTrackedChanges, mountContractReview, readContractReview, watchReviewLinks } from './contract-review.js';
 import { authorColor, cursorName, toolbarIcons } from './editor-appearance.js';
-import { isDiscussion } from '../server/changes.mjs';
+import { Editor } from 'superdoc/super-editor';
+import { isDiscussion, exportAgreed } from '../server/changes.mjs';
 
 const $ = (id) => document.getElementById(id);
 const setStatus = (text) => { $('status').textContent = text; };
@@ -48,7 +49,7 @@ const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml
 window.addEventListener('message', event => {
   if (!embedded || event.origin !== location.origin || event.source !== window.parent) return;
   if (event.data?.type !== 'paralegal:discussion-ready') return;
-  $('discuss').hidden = $('preview-discuss').hidden = false;
+  if (!document.body.hasAttribute('data-viewer')) $('discuss').hidden = $('preview-discuss').hidden = false;
 });
 
 function discussSelection(superdoc, status, version = null) {
@@ -234,6 +235,19 @@ async function main() {
   const canDownload = canEdit || doc.myRole === 'suggester';
   $('download').hidden = !canDownload;
   if (!canDownload) {
+    document.body.dataset.viewer = '';
+    // Ограждаем стандартные пути копирования. Это защита от случайной передачи,
+    // текст всё равно необходим браузеру для отображения.
+    const restrict = event => {
+      if (event.target.closest?.('input,textarea')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setStatus('В режиме наблюдения копирование документа отключено.');
+    };
+    for (const type of ['copy', 'cut', 'dragstart']) document.addEventListener(type, restrict, true);
+    document.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && ['KeyC', 'KeyX', 'KeyP'].includes(event.code)) restrict(event);
+    }, true);
     const mark = element('div', {class: 'viewer-mark', 'aria-hidden': 'true'});
     const sheet = element('div');
     const label = me.name + ' · ' + me.id.slice(0, 8);
@@ -262,7 +276,19 @@ async function main() {
   const ydoc = new Y.Doc();
   const { token, wsUrl } = await api(`/api/documents/${id}/collab-token`);
   const provider = new HocuspocusProvider({ url: wsUrl, name: id, document: ydoc, token });
-  provider.on('status', ({ status }) => setStatus(status === 'connected' ? '' : status === 'connecting' ? 'соединение…' : 'связь с сервером потеряна, переподключение…'));
+  let connected = false;
+  function showSync() {
+    $('sync-status').textContent = !connected ? 'Нет связи с документом' :
+      provider.hasUnsyncedChanges ? 'Отправляем изменения…' : 'Синхронизировано';
+  }
+  provider.on('status', ({status}) => { connected = status === 'connected'; showSync(); });
+  provider.on('unsyncedChanges', showSync);
+  window.addEventListener('beforeunload', event => {
+    if (provider.hasUnsyncedChanges && doc.myRole !== 'viewer') {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
   const mode = $('document-mode');
   for (const option of mode.options) {
     option.hidden = option.disabled = !canEdit && option.value !== 'viewing' && option.value !== baseMode;
@@ -289,6 +315,10 @@ async function main() {
   const changesToggle = $('changes-toggle');
   const changeEntries = $('changes-entries');
   const changeStatus = $('changes-status');
+  const groups = ydoc.getMap('change-groups');
+  let undoManager;
+  let transactionOrigin;
+  groups.observe(() => { visibleChanges = undefined; renderTrackedChanges(); });
   let visibleChanges;
   let outlineRevision;
   let outlineTimer;
@@ -382,12 +412,51 @@ async function main() {
     if (visibleChanges === signature) return;
     visibleChanges = signature;
     const focused = changeEntries.contains(document.activeElement) ? document.activeElement.dataset.change : null;
+    const body = new Set(listTrackedChanges(superdoc.activeEditor.doc, {kind: 'story', storyType: 'body'}).map(item => item.id));
+    const selected = new Set();
+    const groupFor = new Map();
+    for (const [key, ids] of groups) {
+      if (!Array.isArray(ids) || ids.length < 2 || ids.length > 200 || new Set(ids).size !== ids.length ||
+          !ids.every(id => body.has(id) && !groupFor.has(id))) continue;
+      for (const id of ids) groupFor.set(id, key);
+    }
+    const combine = $('combine-changes');
+    combine.hidden = !canEdit || body.size < 2;
+    combine.disabled = true;
+    combine.onclick = () => {
+      if (selected.size < 2) return;
+      if (selected.size > 200) { changeStatus.textContent = 'За раз можно объединить до 200 правок.'; return; }
+      const ids = [...selected];
+      groups.set(ids[0], ids);
+    };
+    const seen = new Set();
     changeEntries.replaceChildren(...changes.map(item => {
       const name = item.author || 'Автор не указан';
       const kind = changeLabels[item.type] || 'Изменение';
       const color = authorColor({name: item.author, email: item.authorEmail});
       const excerpt = item.insertedText || item.deletedText || item.excerpt || item.formattingDeltaSummary;
-      return element('li', {}, element('button', {type: 'button', class: 'outline-link change-link', 'data-change': item.id,
+      const key = groupFor.get(item.id);
+      const group = key && groups.get(key);
+      const first = group && !seen.has(key);
+      if (group) seen.add(key);
+      const choose = !group && canEdit && body.size > 1 && body.has(item.id)
+        ? element('input', {type: 'checkbox', 'aria-label': 'Включить в группу — ' + (excerpt || kind), onchange(event) {
+          if (event.target.checked) selected.add(item.id); else selected.delete(item.id);
+          combine.disabled = selected.size < 2;
+        }}) : null;
+      const decision = (title, value) => element('button', {type: 'button', onclick: () => {
+        if (groups.get(key) !== group) return;
+        try {
+          decideTogether(superdoc.activeEditor, group, value, undoManager, transactionOrigin);
+          updateReview();
+        } catch (error) { changeStatus.textContent = error.message; }
+      }}, title);
+      const actions = first && canEdit ? element('div', {class: 'group-actions'},
+        decision('Принять группу', 'accept'), decision('Отклонить группу', 'reject'),
+        element('button', {onclick: () => groups.delete(key)}, 'Разъединить')) : null;
+      return element('li', {}, choose, group ? element('span', {class: 'note', text:
+        'Группа ' + ([...seen].indexOf(key) + 1) + ' · ' + (group.indexOf(item.id) + 1) + ' из ' + group.length}) : null,
+        actions, element('button', {type: 'button', class: 'outline-link change-link', 'data-change': item.id,
         style: `--author-color:${color}`,
         onclick: async () => {
           if (!await superdoc.navigateTo(item.address).catch(() => false)) changeStatus.textContent = 'Правка уже обработана или переместилась.';
@@ -544,23 +613,25 @@ async function main() {
         changesToggle.disabled = false;
         $('download').disabled = !canDownload;
         $('share-document').disabled = !canDownload;
-        $('discuss').disabled = false;
+        $('discuss').disabled = !canDownload;
+        if (!canDownload) $('discuss').hidden = true;
         $('discuss').onclick = () => discussSelection(superdoc, $('status'));
         $('download-final').disabled = $('save-version').disabled = !canEdit;
         updateReview();
+        const editor = superdoc.activeEditor;
+        undoManager = editor.state.plugins.map(plugin => plugin.getState(editor.state)?.undoManager).find(Boolean);
+        transactionOrigin = editor.state.plugins.find(plugin => {
+          const state = plugin.getState(editor.state);
+          return state?.doc === ydoc && state.binding;
+        })?.spec.key;
         if (doc.reviewKey) {
           const clocks = () => Y.decodeStateVector(Y.encodeStateVector(ydoc));
-          const editor = superdoc.activeEditor;
-          const undoManager = editor.state.plugins.map(plugin => plugin.getState(editor.state)?.undoManager).find(Boolean);
-          const sync = editor.state.plugins.find(plugin => {
-            const state = plugin.getState(editor.state);
-            return state?.doc === ydoc && state.binding;
-          });
           // Карточка может прийти по HTTP раньше фрагментов по WebSocket.
           reviewLinks = watchReviewLinks(doc.id, editor, canEdit, api, {
+            journal: ydoc.getMap('review-recovery'), userId: me.id, groups,
             current: () => [ydoc.clientID, clocks().get(ydoc.clientID)],
             includes: version => !version || (clocks().get(version[0]) ?? 0) >= version[1],
-          }, undoManager, sync?.spec.key);
+          }, undoManager, transactionOrigin);
           void reviewLinks.reconcile();
         }
         if (contractReview?.finding) {
@@ -603,9 +674,30 @@ async function main() {
     const action = $(final ? 'download-final' : 'download');
     action.disabled = true;
     try {
-      const file = await window.__superdoc.export({ triggerDownload: false, isFinalDoc: final, commentsType: final ? 'clean' : 'external' });
+      const superdoc = window.__superdoc;
+      let edition = 'markup';
+      if (final) {
+        const revision = superdoc.activeEditor.state.doc;
+        const dialog = $('export-dialog');
+        const pending = listTrackedChanges(superdoc.activeEditor.doc).length;
+        $('export-count').textContent = 'Предложений без решения — ' + pending + '. Документ в редакторе не изменится.';
+        dialog.querySelector('form').reset();
+        dialog.returnValue = '';
+        $('export-cancel').onclick = () => dialog.close();
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+        dialog.showModal();
+        await closed;
+        if (dialog.returnValue !== 'save') return;
+        if (revision !== superdoc.activeEditor.state.doc) throw new Error('Текст изменился. Проверьте документ и выберите редакцию заново.');
+        edition = dialog.querySelector(':checked').value;
+      }
+      const proposed = edition === 'proposed';
+      const source = await superdoc.export({triggerDownload: false, isFinalDoc: proposed, commentsType: proposed ? 'clean' : 'external'});
+      const file = edition === 'agreed'
+        ? new Blob([await exportAgreed(await source.arrayBuffer(), Editor)], {type: docxType}) : source;
+      const suffix = {markup: '', proposed: ' (все предложения)', agreed: ' (согласованная редакция)'}[edition];
       const url = URL.createObjectURL(file);
-      element('a', { href: url, download: `${doc.title}${final ? ' (чистовик)' : ''}.docx` }).click();
+      element('a', { href: url, download: `${doc.title}${suffix}.docx` }).click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (error) {
       setStatus(`Не удалось скачать DOCX: ${error.message}`);
@@ -634,7 +726,15 @@ async function main() {
   $('save-version').onclick = async () => {
     $('save-version').disabled = true;
     try {
-      await api(`/api/documents/${id}/versions`, { method: 'POST', body: {} });
+      // Маркер следует за изменениями по тому же каналу, в том числе за чистым удалением.
+      // Вектор состояния сам по себе удаление может не отличить.
+      const barriers = ydoc.getMap('save-barriers');
+      const barrier = crypto.randomUUID();
+      barriers.set(barrier, true);
+      setStatus('Проверяем доставку правок…');
+      try {
+        await api(`/api/documents/${id}/versions`, {method: 'POST', body: {barrier}});
+      } finally { barriers.delete(barrier); }
       await renderVersions();
       setStatus('Версия сохранена.');
     } catch (error) {

@@ -376,3 +376,16 @@ code.link { display: block; word-break: break-all; background: var(--bg); paddin
   .doc .review-controls > * { min-height: 2.26rem; min-width: 1.9rem; flex-shrink: 0; padding: .16rem .26rem; }
   .doc .document-scroll { scrollbar-gutter: auto; }
 }
+
+#export-dialog label { display: flex; gap: .55rem; align-items: center; font-weight: 600; }
+#export-dialog input, #changes-entries input { width: auto; margin: 0; accent-color: var(--accent); }
+#export-dialog p { margin: .25rem 0 .85rem; }
+#sync-status { flex: 0 1 auto; }
+#changes-entries input { float: right; margin: .4rem; width: 1.1rem; height: 1.1rem; }
+.group-actions { display: flex; gap: .3rem; flex-wrap: wrap; margin-block: .4rem; }
+.group-actions button { padding: .3rem .5rem; font-size: .82rem; }
+body[data-viewer] #editor { -webkit-user-select: none; user-select: none; }
+@media print {
+  body[data-viewer] > * { display: none !important; }
+  body[data-viewer]::before { content: 'Печать в режиме наблюдения отключена.'; }
+}

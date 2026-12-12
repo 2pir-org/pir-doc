@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { SuperDocClient } from '@superdoc-dev/sdk';
 import { Editor } from 'superdoc/super-editor';
 import * as Y from 'yjs';
-import { isDiscussion, proposeChange } from './changes.mjs';
+import { isDiscussion, prepareChange, matchParagraphs, prepareParagraphs } from './changes.mjs';
 
 export class AgentError extends Error {
   constructor(message, code = 'AGENT_ERROR') {
@@ -202,7 +202,7 @@ export class AgentBridge {
 
   async find(document, pattern) {
     const doc = await this.ensureRoom(document);
-    const found = await doc.query.match({ select: { type: 'text', pattern, mode: 'contains' } });
+    const found = await textMatches(doc, pattern);
     return found.items.map((item) => ({
       blockId: item.target?.start?.blockId,
       start: item.target?.start?.offset,
@@ -211,19 +211,19 @@ export class AgentBridge {
     }));
   }
 
-  async suggestReplace(document, { find, replace, comment }) {
-    const change = await this.#propose(document, find, replace, comment, false);
+  async suggestReplace(document, { find, replace, comment, blockId, start }) {
+    const change = await this.#propose(document, find, replace, comment, false, {blockId, start});
     return { replaced: find, with: replace, ...change };
   }
 
-  async suggestInsert(document, { after, text, comment }) {
-    const change = await this.#propose(document, after, text, comment, true);
+  async suggestInsert(document, { after, text, comment, blockId, start }) {
+    const change = await this.#propose(document, after, text, comment, true, {blockId, start});
     return { inserted: text, after, ...change };
   }
 
-  async addComment(document, { find, text }) {
+  async addComment(document, { find, text, blockId, start }) {
     const doc = await this.ensureRoom(document);
-    const found = await this.#singleMatch(doc, find);
+    const found = await this.#singleMatch(doc, find, {blockId, start});
     const created = await this.#comment(doc, this.#selection(found), text);
     return { commentId: created.id, anchoredTo: found.snippet ?? find };
   }
@@ -256,8 +256,15 @@ export class AgentBridge {
 
   // ---- служебное ----
 
-  async #singleMatch(doc, pattern) {
-    const found = await doc.query.match({ select: { type: 'text', pattern, mode: 'contains', caseSensitive: true }, limit: 2 });
+  async #singleMatch(doc, pattern, {blockId, start} = {}) {
+    if (start !== undefined && !blockId) throw new AgentError('Вместе с позицией укажите абзац из find_text.');
+    const within = blockId ? {kind: 'block', nodeType: 'paragraph', nodeId: blockId} : undefined;
+    const found = await textMatches(doc, pattern, within, start === undefined ? 2 : Infinity);
+    if (start !== undefined) {
+      const exact = found.items.filter(item => item.target?.start.blockId === blockId && item.target.start.offset === start);
+      if (exact.length !== 1) throw new AgentError('Позиция изменилась. Повторите find_text.');
+      return exact[0];
+    }
     if (!found.items.length) throw notFound(pattern);
     if (found.items.length > 1 || found.total > 1) throw new AgentError('Фрагмент встречается несколько раз. Укажите более длинный отрывок.', 'AMBIGUOUS');
     return found.items[0];
@@ -267,7 +274,9 @@ export class AgentBridge {
     return match.target;
   }
 
-  async #propose(document, original, text, comment, insert) {
+  async #propose(document, original, text, comment, insert, address) {
+    if (address.start !== undefined && !address.blockId) throw new AgentError('Укажите абзац из find_text.');
+    let initial;
     if (!document.seeded) await this.seed(document);
     await this.release(document.id);
     try {
@@ -282,16 +291,39 @@ export class AgentBridge {
         });
         try {
           const api = editor.doc;
-          const match = await this.#singleMatch(api, original);
-          events.length = 0;
-          proposeChange(editor, {target: match.target, original, text, insert});
-          const edits = events.filter(e => e.type === 'trackedChange' && e.event === 'add');
-          if (edits.length !== 1 || !edits[0].changeId) throw new AgentError('Не удалось оформить предложение одной правкой.');
-          const [edit] = edits;
-          const target = {kind: 'trackedChange', trackedChangeId: edit.changeId, side: text ? 'inserted' : 'deleted'};
-          const note = comment && api.comments.create({target, text: comment}, {changeMode: 'direct'});
-          publishThread(ydoc, document.id, edit, events, note, comment);
-          return {blockId: match.target.start.blockId, changeId: edit.changeId, commentId: note?.id ?? null};
+          const multi = !insert && original.includes('\n');
+          const blocks = multi ? matchParagraphs(editor, original, address) :
+            [{target: (await this.#singleMatch(api, original, address)).target, original}];
+          // Повторная подготовка допустима только на тех же неизменённых абзацах.
+          const ids = new Set(blocks.map(b => b.target.start.blockId));
+          const nodes = [];
+          editor.state.doc.descendants(node => {
+            if (node.isTextblock && (ids.has(node.attrs.paraId) || ids.has(node.attrs.sdBlockId))) nodes.push(node.toJSON());
+          });
+          const fingerprint = JSON.stringify([blocks.map(b => b.target), nodes]);
+          if (initial && (nodes.length !== ids.size || initial !== fingerprint)) {
+            throw new AgentError('Целевой пункт изменился. Прочитайте его ещё раз.');
+          }
+          initial = fingerprint;
+          const actions = multi ? prepareParagraphs(editor, blocks, text) :
+            [prepareChange(editor, {...blocks[0], text, insert})];
+          const changeIds = [];
+          let commentId;
+          for (const apply of actions) {
+            events.length = 0;
+            apply();
+            const edits = events.filter(e => e.type === 'trackedChange' && e.event === 'add');
+            if (edits.length !== 1 || !edits[0].changeId) throw new AgentError('Не удалось оформить предложение одной правкой.');
+            const [edit] = edits;
+            const target = {kind: 'trackedChange', trackedChangeId: edit.changeId, side: edit.trackedChangeType === 'delete' ? 'deleted' : 'inserted'};
+            const explanation = actions.at(-1) === apply && comment;
+            const note = explanation && api.comments.create({target, text: explanation}, {changeMode: 'direct'});
+            publishThread(ydoc, document.id, edit, events, note, explanation);
+            changeIds.unshift(edit.changeId);
+            commentId = note?.id ?? null;
+          }
+          if (changeIds.length > 1) ydoc.getMap('change-groups').set(changeIds[0], changeIds);
+          return {blockId: blocks[0].target.start.blockId, changeId: changeIds[0], changeIds, commentId};
         } finally { editor.destroy(); }
       });
     } catch (error) {
@@ -304,6 +336,22 @@ export class AgentBridge {
     const created = await doc.comments.create({ target, text, changeMode: 'direct' });
     if (!created?.success) throw new AgentError('Движок документов не добавил комментарий');
     return created;
+  }
+}
+
+// SDK и локальный редактор возвращают совпадения порциями. Не смешиваем
+// результаты разных редакций при изменениях между страницами поиска.
+async function textMatches(doc, pattern, within, max = Infinity) {
+  const items = [];
+  let revision;
+  for (;;) {
+    const page = await doc.query.match({select: {type: 'text', pattern, mode: 'contains', caseSensitive: true},
+      ...(within && {within}), offset: items.length, limit: Math.min(100, max - items.length)});
+    if (items.length && revision !== page.evaluatedRevision) throw new AgentError('Документ изменился. Повторите поиск.');
+    revision = page.evaluatedRevision;
+    items.push(...page.items);
+    if (items.length >= max || items.length >= page.total) return {items, total: page.total};
+    if (!page.items.length) throw new AgentError('Не удалось получить все совпадения. Повторите поиск.');
   }
 }
 

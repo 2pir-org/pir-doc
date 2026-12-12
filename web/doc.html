@@ -24,7 +24,7 @@
           <button id="outline-toggle" disabled aria-expanded="false" aria-controls="outline-panel">Оглавление</button>
           <button id="share-document" type="button" disabled hidden>Поделиться</button>
           <button id="download" disabled>Скачать DOCX</button>
-          <button id="download-final" disabled hidden title="С правками, принятыми в файле; сам документ не меняется">Чистовик</button>
+          <button id="download-final" disabled hidden title="Выбрать редакцию для выгрузки">Чистовик</button>
         </div>
       </details>
     </div>
@@ -89,6 +89,7 @@
         <button id="changes-close" type="button" class="icon-control" aria-label="Закрыть список правок">×</button>
       </header>
       <p class="note" id="changes-status" role="status"></p>
+      <button id="combine-changes" type="button" disabled hidden>Объединить выбранные</button>
       <ol class="outline-list" id="changes-entries"></ol>
     </aside>
     <aside id="panel" class="panel" aria-labelledby="versions-title" hidden>
@@ -105,12 +106,27 @@
     </aside>
   </div>
   <footer class="zoom-bar" role="group" aria-label="Масштаб страницы">
+    <span id="sync-status" class="note" role="status"></span>
     <span id="status" class="note" role="status"></span>
     <button type="button" id="zoom-out" aria-label="Уменьшить масштаб" disabled>−</button>
     <button type="button" id="zoom-reset" aria-label="Вернуть масштаб 100%" disabled>100%</button>
     <button type="button" id="zoom-in" aria-label="Увеличить масштаб" disabled>+</button>
     <button type="button" id="zoom-fit" aria-pressed="false" disabled>По ширине</button>
   </footer>
+  <dialog id="export-dialog" class="confirmation" aria-labelledby="export-heading">
+    <form method="dialog" class="inner">
+      <h2 id="export-heading">Какую редакцию скачать?</h2>
+      <p class="note" id="export-count"></p>
+      <label><input type="radio" name="edition" value="agreed" checked> Согласованная редакция</label>
+      <p class="note">Без открытых предложений и комментариев. Принятые правки остаются.</p>
+      <label><input type="radio" name="edition" value="proposed"> Со всеми предложениями</label>
+      <p class="note">В копию войдут даже несогласованные изменения, без разметки.</p>
+      <label><input type="radio" name="edition" value="markup"> С разметкой Word и комментариями</label>
+      <p class="note">Для согласования. В Word для Mac удаление и вставка могут выбираться отдельно.</p>
+      <div class="dialog-actions"><button value="cancel" type="button" id="export-cancel">Отмена</button>
+        <button value="save" class="primary" id="export-save">Скачать DOCX</button></div>
+    </form>
+  </dialog>
   <dialog id="version-preview" class="version-preview" aria-labelledby="preview-title">
     <header class="dialog-header">
       <div><h2 id="preview-title"></h2><p class="note" id="preview-date"></p></div>

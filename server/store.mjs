@@ -167,6 +167,36 @@ export class Store {
     this.touch(document);
   }
 
+  // Запись приходит по HTTP или вместе с правкой через комнату. Право
+  // создать её задаёт только серверная бронь для конкретного замечания.
+  recordReview(document, claim, input) {
+    if (!claim || !input || !this.hasRole(this.roleIn(document, claim.userId), 'suggester')) return null;
+    const {sourceSha, ids, blockId, blockIds, before, after, version, runId, findingId} = input;
+    const text = (value, limit) => typeof value === 'string' && value.length <= limit;
+    if (blockIds !== undefined && (!Array.isArray(blockIds) || blockIds[0] !== blockId ||
+        blockIds.length > 200 || !blockIds.every(id => text(id, 240) && id))) return null;
+    if (claim.id !== input.claim || claim.runId !== runId || claim.findingId !== findingId ||
+        sourceSha !== claim.sourceSha || !text(blockId, 240) || !blockId || !Array.isArray(ids) ||
+        !ids.length || ids.length > 200 || !ids.every(id => text(id, 240) && id) ||
+        !text(before, 32000) || !text(after, 32000) || before === after || !Array.isArray(version) ||
+        version.length !== 2 || !version.every(n => Number.isSafeInteger(n) && n > 0)) return null;
+    const links = document.reviewLinks ?? [];
+    if (links.some(link => link.runId === runId && link.findingId === findingId)) return null;
+    const link = {runId, findingId, status: 'pending', ids: [...new Set(ids)], blockId, ...(blockIds && {blockIds}), before, after,
+      version, claim: claim.id, createdBy: claim.userId};
+    document.reviewLinks = [...links, link];
+    document.reviewClaims = document.reviewClaims.filter(item => item !== claim);
+    this.touch(document);
+    return link;
+  }
+
+  restoreReviewLinks(id, room) {
+    const doc = this.getDocument(id);
+    if (!doc?.reviewClaims?.length) return;
+    const journal = room.getMap('review-recovery');
+    for (const claim of doc.reviewClaims) this.recordReview(doc, claim, journal.get(claim.id));
+  }
+
   deleteDocument(document) {
     const dir = this.docDir(document.id);
     if (existsSync(dir)) for (const name of ['source.docx', ...document.versions.map((v) => `v-${String(v.n).padStart(4, '0')}.docx`)]) {

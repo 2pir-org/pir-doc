@@ -107,6 +107,21 @@ function translate(source) {
 }
 
 // Подписи с переменными. Меняем только слова вокруг значения, сохраняя адрес ссылки и подписи из DOCX.
+export function styleLabel(name) {
+  const title = String(name ?? '').trim().toLowerCase();
+  const heading = /^(?:heading|heading level)\s*([1-9])$/u.exec(title);
+  if (heading) return 'Заголовок ' + heading[1];
+  const toc = /^toc\s*([1-9])$/u.exec(title);
+  if (toc) return 'Оглавление ' + toc[1];
+  const names = {normal: 'Обычный', title: 'Название', subtitle: 'Подзаголовок',
+    'no spacing': 'Без интервала', 'body text': 'Основной текст', 'list paragraph': 'Абзац списка',
+    'list bullet': 'Маркированный список', 'list number': 'Нумерованный список',
+    'footnote text': 'Текст сноски', 'endnote text': 'Текст концевой сноски', caption: 'Подпись',
+    header: 'Верхний колонтитул', footer: 'Нижний колонтитул', quote: 'Цитата', 'intense quote': 'Выделенная цитата',
+    'toc heading': 'Заголовок оглавления', emphasis: 'Выделение', strong: 'Сильное выделение'};
+  return Object.hasOwn(names, title) ? names[title] : name;
+}
+
 function dynamicLabels(code) {
   return code
     .replace('"Go to " + toDisplayString(rawUrl.value', '"Перейти к закладке " + toDisplayString(rawUrl.value')
@@ -124,7 +139,10 @@ function dynamicLabels(code) {
 
 function localize(source, name) {
   if (name.startsWith('src-')) {
-    return dynamicLabels(source).replaceAll('"Type something..."', '"Введите текст…"')
+    const translated = dynamicLabels(source)
+      .replace('toDisplayString(style.definition.attrs.name)', 'toDisplayString(pirStyleLabel(style.definition.attrs.name))')
+      .replace('? selectedStyle.definition.attrs.name :', '? pirStyleLabel(selectedStyle.definition.attrs.name) :');
+    return ('const pirStyleLabel = ' + styleLabel.toString() + ';\n' + translated).replaceAll('"Type something..."', '"Введите текст…"')
       .replace(/(?:setAttribute\("aria-label", |\.textContent = |FILE_LOAD_ERROR_MESSAGE = )"[^"\n]+"/gu, translate)
       .replace('textContent = this.node.attrs.alias || "Structured content"', 'textContent = this.node.attrs.alias || "Структурированное содержимое"')
       .replace('textSpan.textContent = title || "Document section"', 'textSpan.textContent = title || "Раздел документа"')

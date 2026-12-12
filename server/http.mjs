@@ -35,7 +35,6 @@ export function send(res, status, body, headers = {}) {
 export function createHttpHandler(ctx) {
   const { config, store, auth, agent } = ctx;
   const pendingImports = new Map();
-  const reviewClaims = new Map();
   const names = () => new Map(Object.values(store.users.data).map((u) => [u.id, u.name]));
   const secure = (req) => (req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https' || Boolean(req.socket.encrypted);
   // публичный адрес программы: снаружи она живёт под базовым путём (портал DSH)
@@ -182,41 +181,39 @@ export function createHttpHandler(ctx) {
       if (!document.reviewKey || !reviewRunId(runId) || !boundedText(findingId, 240) || !findingId) {
         throw new HttpError(400, 'Не удалось определить замечание.');
       }
+      if (status === 'pending' && input.journaled && boundedText(input.claim, 64) &&
+          !document.reviewLinks?.some(link => link.claim === input.claim)) {
+        const received = await ctx.rooms.waitForEntry(document.id, 'review-recovery', input.claim);
+        needDocument(req, params[0], 'suggester');
+        if (!received) throw new HttpError(409, 'Дождитесь синхронизации правки.');
+      }
       const links = document.reviewLinks ?? [];
       const found = links.find(link => link.runId === runId && link.findingId === findingId);
-      const claimKey = JSON.stringify([document.id, runId, findingId]);
-      const claimed = reviewClaims.get(claimKey);
+      const claims = document.reviewClaims ?? [];
+      const claimed = claims.find(c => c.runId === runId && c.findingId === findingId);
       const ownClaim = claimed?.id === input.claim && claimed?.userId === userId;
       if (status === 'reserve') {
         if (!reviewMatches(document, document.reviewKey, input.sourceSha, runId)) throw new HttpError(400, 'Замечание относится к другой версии договора.');
-        if (found || claimed) throw new HttpError(409, 'Это замечание уже связано с правкой или его обрабатывает коллега.');
+        const now = Date.now();
+        if (found || claimed?.expires > now) throw new HttpError(409, 'Это замечание уже связано с правкой или его обрабатывает коллега.');
         const claim = randomUUID();
-        const expires = setTimeout(() => reviewClaims.delete(claimKey), 120_000);
-        expires.unref();
-        reviewClaims.set(claimKey, {id: claim, userId, expires});
+        document.reviewClaims = [...claims.filter(c => c.expires > now),
+          {id: claim, userId, expires: now + 120_000, runId, findingId, sourceSha: input.sourceSha}];
+        store.touch(document);
         return {claim};
       }
       if (status === 'release') {
         if (ownClaim) {
-          clearTimeout(claimed.expires);
-          reviewClaims.delete(claimKey);
+          document.reviewClaims = claims.filter(c => c !== claimed);
+          store.touch(document);
         }
         return {};
       }
       if (status === 'pending') {
         if (found?.claim === input.claim && found.createdBy === userId) return found;
         if (!ownClaim || found) throw new HttpError(409, 'Связь с правкой уже занята. Сверьте пункт договора.');
-        const {sourceSha, ids, blockId, before, after, version} = input;
-        if (!reviewMatches(document, document.reviewKey, sourceSha, runId) ||
-            !boundedText(blockId, 240) || !blockId || !Array.isArray(ids) || !ids.length || ids.length > 200 ||
-            !ids.every(id => boundedText(id, 240) && id) || !boundedText(before, 32000) ||
-            !boundedText(after, 32000) || before === after || !Array.isArray(version) || version.length !== 2 ||
-            !version.every(value => Number.isSafeInteger(value) && value > 0)) throw new HttpError(400, 'Не удалось связать правку с замечанием.');
-        const link = {runId, findingId, status, ids: [...new Set(ids)], blockId, before, after, version, claim: claimed.id, createdBy: userId};
-        document.reviewLinks = [...links, link];
-        store.touch(document);
-        clearTimeout(claimed.expires);
-        reviewClaims.delete(claimKey);
+        const link = store.recordReview(document, claimed, input);
+        if (!link) throw new HttpError(400, 'Не удалось связать правку с замечанием.');
         return link;
       }
       if (!store.hasRole(role, 'editor')) throw new HttpError(403, 'Решение может сохранить только редактор.');
@@ -271,7 +268,13 @@ export function createHttpHandler(ctx) {
     ['POST', /^\/api\/documents\/([^/]+)\/versions$/, async (req, res, params) => {
       jsonMutation(req);
       const { document, userId } = needDocument(req, params[0], 'editor');
-      const { label } = await readJson(req);
+      const {label, barrier} = await readJson(req);
+      if (barrier !== undefined) {
+        if (!boundedText(barrier, 64) || !await ctx.rooms.waitForEntry(document.id, 'save-barriers', barrier)) {
+          throw new HttpError(409, 'Не все правки доставлены. Дождитесь синхронизации и повторите сохранение.');
+        }
+        needDocument(req, params[0], 'editor');
+      }
       const snapshot = await agent.snapshot(document.id, config.dataDir, store.userById(userId));
       return store.addVersion(document, { label, by: userId, path: snapshot });
     }],

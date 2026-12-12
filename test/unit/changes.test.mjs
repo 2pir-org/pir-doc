@@ -43,3 +43,31 @@ test('замена в абзаце с разным оформлением, за�
   assert.ok(api.getText({}).includes(original));
   assert.ok(!api.getText({}).includes(text));
 });
+
+test('Чистовик сохраняет согласованный срок до решения по предложению', async t => {
+  const {exportAgreed} = await import('../../server/changes.mjs');
+  const data = readFileSync(new URL('../fixtures/contract.docx', import.meta.url));
+  const options = {telemetry: {enabled: false}, user: {name: 'Юрист', email: 'test@svod.local'}};
+  const source = await Editor.open(data, options);
+  t.after(() => source.destroy());
+  const original = '10 (десяти) рабочих дней';
+  const text = '30 (тридцать) календарных дней';
+  const target = source.doc.query.match({select: {type: 'text', pattern: original, mode: 'contains'}}).items[0].target;
+  proposeChange(source, {target, original, text});
+  assert.equal(source.doc.trackChanges.list({}).total, 1);
+  const bytes = await source.exportDocx({isFinalDoc: false});
+  assert.equal(typeof exportAgreed, 'function', 'Нужен безопасный экспорт копии без несогласованных условий');
+  const agreed = await Editor.open(await exportAgreed(bytes, Editor), options);
+  t.after(() => agreed.destroy());
+  assert.equal(agreed.doc.trackChanges.list({}).total, 0);
+  assert.ok(agreed.doc.getText({}).includes(original));
+  assert.ok(!agreed.doc.getText({}).includes(text));
+  assert.equal(source.doc.trackChanges.list({}).total, 1);
+});
+
+test('Русские названия встроенных стилей сохраняют пользовательский словарь', async () => {
+  const {styleLabel} = await import('../../web/superdoc-ru.js');
+  assert.equal(styleLabel('Heading 2'), 'Заголовок 2');
+  assert.equal(styleLabel('Body Text'), 'Основной текст');
+  assert.equal(styleLabel('Договор — реквизиты'), 'Договор — реквизиты');
+});

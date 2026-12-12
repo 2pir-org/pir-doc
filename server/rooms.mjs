@@ -15,6 +15,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     async onLoadDocument({ documentName, document }) {
       const file = store.roomPath(documentName);
       if (existsSync(file)) Y.applyUpdate(document, new Uint8Array(readFileSync(file)));
+      store.restoreReviewLinks(documentName, document);
     },
     async onStoreDocument({ documentName, document }) {
       // Последнее отключение может прийти уже после удаления документа.
@@ -23,6 +24,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       const update = Y.encodeStateAsUpdate(document);
       writeFileSync(`${file}.tmp`, update);
       renameSync(`${file}.tmp`, file);
+      store.restoreReviewLinks(documentName, document);
     },
     async onAuthenticate({ documentName, token, connection }) {
       const ticket = auth.verifyCollabToken(token, documentName);
@@ -49,6 +51,24 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   });
 
   return {
+    async waitForEntry(id, name, key) {
+      const room = hocuspocus.documents.get(id);
+      if (!room) return false;
+      const barriers = room.getMap(name);
+      if (barriers.has(key)) return true;
+      return new Promise(resolve => {
+        const check = () => {
+          if (barriers.has(key)) finish(true);
+        };
+        function finish(ok) {
+          barriers.unobserve(check);
+          clearTimeout(timer);
+          resolve(ok);
+        }
+        const timer = setTimeout(() => finish(false), 5000);
+        barriers.observe(check);
+      });
+    },
     // Во время импорта документ уже открыт движком, но ещё не опубликован.
     initializeThreads(document, hydrate) {
       const live = hocuspocus.documents.get(document.id);
@@ -63,25 +83,34 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       if (!allowed()) throw new Error('Агент не допущен к документу.');
       const connection = await hocuspocus.openDirectConnection(id);
       const live = connection.document;
-      const draft = new Y.Doc();
-      let changed = false;
-      const onUpdate = () => { changed = true; };
       try {
-        live.on('update', onUpdate);
-        const base = Y.encodeStateVector(live);
-        Y.applyUpdate(draft, Y.encodeStateAsUpdate(live));
-        if (!draft.getXmlFragment('supereditor').length) throw new Error('Комната документа ещё не готова.');
-        const result = await prepare(draft);
-        const delta = Y.encodeStateAsUpdate(draft, base);
-        await connection.transact(room => {
-          if (!allowed()) throw new Error('Доступ агента отозван.');
-          if (changed) throw new Error('Документ изменился. Прочитайте его ещё раз.');
-          Y.applyUpdate(room, delta);
-        });
-        return result;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const draft = new Y.Doc();
+          let changed = false;
+          const onUpdate = () => { changed = true; };
+          try {
+            live.on('update', onUpdate);
+            const base = Y.encodeStateVector(live);
+            Y.applyUpdate(draft, Y.encodeStateAsUpdate(live));
+            if (!draft.getXmlFragment('supereditor').length) throw new Error('Комната документа ещё не готова.');
+            const result = await prepare(draft);
+            if (changed) continue;
+            const delta = Y.encodeStateAsUpdate(draft, base);
+            let applied = false;
+            await connection.transact(room => {
+              if (!allowed()) throw new Error('Доступ агента отозван.');
+              if (changed) return;
+              Y.applyUpdate(room, delta);
+              applied = true;
+            });
+            if (applied) return result;
+          } finally {
+            live.off('update', onUpdate);
+            draft.destroy();
+          }
+        }
+        throw new Error('Документ изменился. Прочитайте его ещё раз.');
       } finally {
-        live.off('update', onUpdate);
-        draft.destroy();
         await connection.disconnect();
       }
     },

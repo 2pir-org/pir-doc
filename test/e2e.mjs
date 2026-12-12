@@ -141,6 +141,15 @@ try {
     check('после импорта пояснение в карточке ' + note, await until(async () =>
       await dialog.isVisible() && (await dialog.locator('.tracked-change').first().innerText()).includes(phrase), note));
   }
+  await singles.page.click('#changes-toggle');
+  const selectChanges = singles.page.locator('#changes-entries input');
+  await selectChanges.nth(0).check({timeout: 7000});
+  await selectChanges.nth(1).check();
+  await singles.page.click('#combine-changes');
+  await singles.page.getByRole('button', {name: 'Отклонить группу'}).click({timeout: 8000});
+  check('ручная группа из Word отклоняется одним действием', await until(async () =>
+    (await docApi(singles.page, 'trackChanges.list', {})).total === 0 &&
+    (await pageText(singles.page)).includes('10 (десяти) рабочих дней'), 'групповое решение', 5000));
   await singles.context.close();
 
   // Проверка договора использует собственную кнопку внесения правки.
@@ -159,15 +168,58 @@ try {
   })), review.id);
   await report.page.goto(base + '/doc.html?id=' + review.id + '&review=test');
   await waitReady(report.page);
+  // Сервер получает правку по каналу комнаты, но HTTP со связью недоступен.
+  let interrupted = 0;
+  await report.page.route('**/api/documents/*/review-links', route => {
+    const req = route.request();
+    if (req.method() === 'POST' && req.postDataJSON().status === 'pending') {
+      interrupted++;
+      return route.abort('connectionfailed');
+    }
+    return route.continue();
+  });
   await report.page.click('#contract-review-apply', {timeout: 10000});
   check('замечание из заключения связано ровно с одной правкой', await until(async () =>
     store.getDocument(review.id).reviewLinks?.[0]?.ids.length === 1 &&
     (await docApi(report.page, 'trackChanges.list', {})).total === 1, 'правка из заключения'),
     await report.page.locator('#contract-review-status').innerText());
+  check('передача связи действительно прервана', interrupted > 0);
+  await report.page.reload();
+  await waitReady(report.page);
+  check('связь переживает закрытие вкладки без повторной вставки', await until(async () =>
+    await report.page.isVisible('#contract-review-accept') && store.getDocument(review.id).reviewLinks.length === 1 &&
+    (await docApi(report.page, 'trackChanges.list', {})).total === 1, 'восстановление связи'));
   await report.page.click('#contract-review-accept', {timeout: 10000});
   check('единое решение из заключения', await until(async () =>
     (await docApi(report.page, 'trackChanges.list', {})).total === 0 &&
     store.getDocument(review.id).reviewLinks?.[0]?.status === 'accepted', 'принятие из заключения'));
+  // Без сбоя, сразу два смежных пункта в той же комнате.
+  await report.page.unroute('**/api/documents/*/review-links');
+  const quote = await report.page.evaluate(() => {
+    const paragraphs = [];
+    window.__superdoc.activeEditor.state.doc.descendants(node => {
+      if (node.isTextblock && /^2\.[12]\./u.test(node.textContent)) paragraphs.push(node.textContent);
+    });
+    return paragraphs.join('\n');
+  });
+  const suggestion2 = quote.replace('30 (тридцать)', '40 (сорок)').replace('Датой поставки', 'Днём поставки');
+  await report.page.route('**/paralegal-plugins/contracts/api/reports/run-second', route => route.fulfill({json: {
+    reviewKey: review.reviewKey, input: {sha256: review.source.sha256},
+    ruleSection: {items: [{id: 'pair', quote, suggestion: suggestion2}]},
+  }}));
+  await report.page.evaluate(documentId => sessionStorage.setItem('paralegal-document-review:second', JSON.stringify({
+    runId: 'run-second', findingId: 'pair', documentId, expiresAt: Date.now() + 120000,
+  })), review.id);
+  await report.page.goto(base + '/doc.html?id=' + review.id + '&review=second');
+  await waitReady(report.page);
+  await report.page.click('#contract-review-apply', {timeout: 10000});
+  check('замечание к двум пунктам связано с группой', await until(async () =>
+    store.getDocument(review.id).reviewLinks?.[1]?.ids.length === 2, 'связь группы', 8000),
+    await report.page.locator('#contract-review-status').innerText());
+  await report.page.click('#contract-review-accept', {timeout: 10000});
+  check('групповое решение передано в заключение', await until(async () =>
+    (await docApi(report.page, 'trackChanges.list', {})).total === 0 &&
+    store.getDocument(review.id).reviewLinks?.[1]?.status === 'accepted', 'решение группы', 8000));
   await report.context.close();
 
   // ---- 4. приглашение и второй сотрудник с правом предложений ----
@@ -222,6 +274,18 @@ try {
   check('новая правка поступила в открытую комнату', await until(async () =>
     (await docApi(a.page, 'trackChanges.list', {})).total === 1, 'новая правка'));
   await a.page.click('#panel-toggle');
+  // Задержка канала редактирования при доступном HTTP. Маркер не дошёл.
+  await a.page.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    const queue = [];
+    WebSocket.prototype.send = function(data) { queue.push(() => send.call(this, data)); };
+    window.resumeRoom = () => { WebSocket.prototype.send = send; for (const go of queue) go(); };
+  });
+  await a.page.click('#save-version');
+  check('при задержке канала не подтверждается устаревшая версия', await until(async () =>
+    (await a.page.locator('#status').textContent()).includes('Не все правки доставлены'), 'проверка доставки', 9000) &&
+    store.getDocument(document.id).versions.length === 0);
+  await a.page.evaluate(() => window.resumeRoom());
   await a.page.click('#save-version');
   check('версия сохранена из интерфейса', await until(async () => (await a.page.locator('#versions .version-entry button').count()) === 1, 'версия в панели', 30_000));
   if (!await a.page.isVisible('#download')) await a.page.click('#doc-more summary');
@@ -234,10 +298,22 @@ try {
   check('выгрузка с правками: Word-разметка и комментарии в файле', markupXml.includes('<w:del ') && /<w:comment [^>]*w:author="Борис Смирнов"/.test(commentsXml) || markupXml.includes('<w:del ') && commentsXml.includes('Борис Смирнов'));
   const final = (await tool('read_document', { document_id: document.id })).suggestions.length;
   if (!await a.page.isVisible('#download-final')) await a.page.click('#doc-more summary');
-  const [clean] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#download-final')]);
+  await a.page.click('#download-final');
+  check('по умолчанию выгружается согласованный текст', await a.page.isChecked('#export-dialog [value=agreed]'));
+  const [clean] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#export-save')]);
   const cleanFile = join(dataDir, 'export-clean.docx');
   await clean.saveAs(cleanFile);
   check('чистовик без разметки правок, документ в комнате не изменился', !xml(cleanFile).includes('<w:del ') && !xml(cleanFile).includes('<w:ins ') && (await tool('read_document', { document_id: document.id })).suggestions.length === final);
+  const plain = file => xml(file).replace(/<[^>]+>/gu, '');
+  check('в согласованном файле только принятые условия', plain(cleanFile).includes('предварительной оплаты') &&
+    !plain(cleanFile).includes('первого платежа') && plain(cleanFile).includes('30 (тридцать) календарных дней'));
+  if (!await a.page.isVisible('#download-final')) await a.page.click('#doc-more summary');
+  await a.page.click('#download-final');
+  await a.page.check('#export-dialog [value=proposed]');
+  const [proposedFile] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#export-save')]);
+  const proposedPath = join(dataDir, 'proposed.docx');
+  await proposedFile.saveAs(proposedPath);
+  check('явный выбор всех предложений включает новый текст', plain(proposedPath).includes('первого платежа'));
   check('исходный файл не изменён', readFileSync(store.sourcePath(document.id)).equals(readFileSync(resolve('test/fixtures/contract.docx'))));
   const viewer = store.createUser({name: 'Ольга Соколова'}).user;
   store.setMember(document, viewer.id, 'viewer');
@@ -249,6 +325,8 @@ try {
     (await observer.page.locator('.viewer-mark').textContent()).includes(viewer.name) &&
     await observer.page.evaluate(() => ['download','download-final','share-document'].every(id => document.getElementById(id).hidden) &&
       !document.querySelector('#versions button')));
+  check('у наблюдателя запрещено обычное копирование', await observer.page.evaluate(() =>
+    !document.getElementById('editor').dispatchEvent(new Event('copy', {bubbles: true, cancelable: true}))));
   await observer.context.close();
 
   // ---- 9. пользователь без доступа ----
