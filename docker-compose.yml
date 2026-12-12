@@ -1,0 +1,17 @@
+# «Свод» одним контейнером. Данные — именованный том; снаружи — один порт.
+#   docker compose up -d --build
+# Перед публикацией задайте SVOD_PUBLIC_URL (адрес, по которому пользователи открывают программу).
+services:
+  svod:
+    build: .
+    image: svod:local
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      SVOD_PUBLIC_URL: ${SVOD_PUBLIC_URL:-}
+    volumes:
+      - svod-data:/data
+    restart: unless-stopped
+
+volumes:
+  svod-data:

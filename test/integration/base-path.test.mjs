@@ -1,0 +1,96 @@
+// «Свод» под базовым путём портала DSH: маршруты, рамка, вход по утверждению, адрес комнаты.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../../server/index.mjs';
+import { signAssertion } from '../../server/auth.mjs';
+
+const BASE = '/paralegal-plugins/svod';
+
+test('«Свод» под базовым путём: маршруты, рамка, вход по утверждению, адрес комнаты', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'svod-base-'));
+  const port = 30000 + Math.floor(Math.random() * 20000);
+  const origin = `http://127.0.0.1:${port}`;
+  const app = await createApp({
+    env: {
+      SVOD_DATA: dataDir,
+      SVOD_PORT: String(port),
+      SVOD_HOST: '127.0.0.1',
+      SVOD_BASE_PATH: BASE,
+      SVOD_FRAME_ANCESTORS: "'self'",
+    },
+    log: () => {},
+  });
+  await app.listen();
+  t.after(async () => {
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const call = async (path, { method = 'GET', cookie, body, headers = {} } = {}) => {
+    const init = { method, headers: { ...headers, ...(cookie ? { cookie } : {}) } };
+    if (body !== undefined) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(origin + path, init);
+    const type = res.headers.get('content-type') ?? '';
+    return { status: res.status, data: type.includes('json') ? await res.json() : await res.text(), headers: res.headers };
+  };
+
+  await t.test('маршруты отвечают и с префиксом, и без него', async () => {
+    assert.equal((await call('/api/health')).status, 200, 'путь без префикса — его уже снял портал DSH');
+    assert.equal((await call(BASE + '/api/health')).status, 200, 'путь с префиксом');
+  });
+
+  await t.test('страница отдаётся с рамкой, разрешённой порталом', async () => {
+    const page = await call('/');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-security-policy') ?? '', /frame-ancestors 'self'/);
+  });
+
+  await t.test('вход по подписанному утверждению заводит сотрудника', async () => {
+    const secret = app.config.secret;
+    const assertion = signAssertion(secret, {
+      sub: 'sso:ivanov',
+      name: 'Иванов И.',
+      email: 'i@example.com',
+      exp: Date.now() + 60_000,
+    });
+    const bad = await call('/api/session/assert', { method: 'POST', body: { assertion: assertion + 'x' } });
+    assert.equal(bad.status, 401, 'испорченное утверждение');
+    const entered = await call('/api/session/assert', { method: 'POST', body: { assertion } });
+    assert.equal(entered.status, 200);
+    assert.equal(entered.data.user.name, 'Иванов И.');
+    assert.ok(entered.data.token, 'сессия выдана');
+    const cookie = entered.headers.get('set-cookie').split(';')[0];
+    const me = await call('/api/users/me', { cookie });
+    assert.equal(me.status, 200);
+    assert.equal(me.data.name, 'Иванов И.');
+  });
+
+  await t.test('адрес комнаты и ссылки ведут на базовый путь', async () => {
+    const cookie = (await call('/api/session/assert', {
+      method: 'POST',
+      body: {
+        assertion: signAssertion(app.config.secret, { sub: 'sso:ivanov', name: 'Иванов И.', exp: Date.now() + 60_000 }),
+      },
+    })).headers.get('set-cookie').split(';')[0];
+    const form = new FormData();
+    form.append('file', new Blob([readFileSync(new URL('../fixtures/contract.docx', import.meta.url))]), 'contract.docx');
+    form.append('title', 'Договор поставки № 17');
+    const made = await fetch(origin + '/api/documents', { method: 'POST', headers: { cookie }, body: form });
+    assert.equal(made.status, 201);
+    const document = await made.json();
+    const ticket = await (await fetch(origin + `/api/documents/${document.id}/collab-token`, { headers: { cookie } })).json();
+    assert.equal(ticket.wsUrl, `ws://127.0.0.1:${port}${BASE}/collab`);
+    const invite = await (await fetch(origin + `/api/documents/${document.id}/invites`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ role: 'suggester' }),
+    })).json();
+    assert.match(invite.url, new RegExp('^http://127\\.0\\.0\\.1:' + port + BASE + '/\\?invite='));
+  });
+});
