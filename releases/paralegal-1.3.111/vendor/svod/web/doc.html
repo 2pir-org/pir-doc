@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>πR Doc — документ</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="doc">
+  <header class="top">
+    <a href="./" class="brand">‹ Документы</a>
+    <span id="title" class="muted"></span>
+    <span class="spacer"></span>
+    <span id="peers" class="peers" role="group" aria-label="Кто сейчас в документе"></span>
+    <div class="doc-actions" data-editor-ui-surface>
+      <button id="save-version" class="primary" disabled hidden><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v17l-7-4-7 4zm4 6 2 2 4-4"/></svg>Сохранить версию</button>
+      <button id="contract-recheck" type="button" hidden>Проверить версию</button>
+      <button id="contract-recheck-result" type="button" class="primary" hidden>Открыть новое заключение</button>
+      <button id="discuss" class="doc-action-icon" aria-label="Обсудить" type="button" disabled hidden title="Выделите фрагмент документа, чтобы обсудить его в чате"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14a4 4 0 0 1-4 4H9l-5 3v-6a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM7 9h9m-9 4h6"/></svg></button>
+      <button id="panel-toggle" class="doc-action-icon" aria-label="Версии и участники" title="Версии и участники" disabled aria-expanded="false" aria-controls="panel"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v6l4 2"/></svg></button>
+      <details id="doc-more">
+        <summary class="doc-action-icon" aria-label="Ещё" title="Ещё"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11a1 1 0 1 1 0 2 1 1 0 1 1 0-2m7 0a1 1 0 1 1 0 2 1 1 0 1 1 0-2m7 0a1 1 0 1 1 0 2 1 1 0 1 1 0-2"/></svg></summary>
+        <div>
+          <button id="outline-toggle" disabled aria-expanded="false" aria-controls="outline-panel">Оглавление</button>
+          <button id="share-document" type="button" disabled hidden>Поделиться</button>
+          <button id="download" disabled>Скачать DOCX</button>
+          <button id="download-final" disabled hidden title="Выбрать редакцию для выгрузки">Чистовик</button>
+        </div>
+      </details>
+    </div>
+  </header>
+  <div class="editing-controls">
+    <div id="toolbar" aria-label="Инструменты редактирования"></div>
+    <div class="editor-context" data-editor-ui-surface>
+    <div class="structure-controls" role="group" aria-label="Форматирование и структура">
+      <button type="button" id="copy-format" aria-pressed="false" disabled
+        title="Поставьте курсор в образец, нажмите кнопку и выделите текст для форматирования">
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.25" width="9.5" height="3.75" rx="1"/><path d="M11 4.1h1.7a1 1 0 0 1 1 1v2.2l-5.8 1.4v4.6M6.5 13.4h2.8"/></svg>
+        Кисточка
+      </button>
+      <button type="button" id="bilingual-table" disabled title="Три строки и две колонки для параллельных текстов">
+        Двуязычная таблица
+      </button>
+      <button type="button" id="table-add-row" disabled title="Добавить строку под текущей строкой таблицы">Строка ниже</button>
+    </div>
+    <div class="review-controls" role="group" aria-label="Рецензирование">
+      <select id="document-mode" aria-label="Режим работы с документом" disabled>
+        <option value="editing">Редактирование</option>
+        <option value="suggesting">Предложения</option>
+        <option value="viewing">Чтение</option>
+      </select>
+      <button id="comments-toggle" aria-label="Комментарии" aria-pressed="false" disabled>Комментарии</button>
+      <button id="next-comment" type="button" aria-label="Следующий комментарий" disabled title="Перейти к следующему комментарию">↓</button>
+      <button id="changes-toggle" type="button" aria-expanded="false" aria-controls="changes-list" disabled>Правки</button>
+      <button id="next-change" type="button" aria-label="Следующая правка" disabled title="Перейти к следующей правке">↓</button>
+    </div>
+    <output id="format-status" class="note" aria-live="polite"></output>
+    </div>
+  </div>
+  <section id="contract-review" class="contract-review" aria-label="Замечание из заключения" hidden>
+    <div class="contract-review-text">
+      <h2 id="contract-review-heading">Замечание из заключения</h2>
+      <p id="contract-review-suggestion" hidden></p>
+      <p id="contract-review-status" class="note" role="status"></p>
+    </div>
+    <div class="contract-review-actions" data-editor-ui-surface>
+      <button id="contract-review-go" type="button" hidden>К пункту</button>
+      <button id="contract-review-apply" type="button" class="primary" disabled hidden>Внести как правку</button>
+      <button id="contract-review-accept" type="button" class="primary" hidden>Принять правку</button>
+      <button id="contract-review-reject" type="button" hidden>Отклонить правку</button>
+    </div>
+  </section>
+  <div class="doc-body">
+    <aside id="outline-panel" class="panel outline-panel" aria-labelledby="outline-title" hidden>
+      <header class="dialog-header">
+        <h2 id="outline-title">Оглавление</h2>
+        <button id="outline-close" type="button" class="icon-control" aria-label="Закрыть оглавление">×</button>
+      </header>
+      <p class="note" id="outline-status" role="status"></p>
+      <ol class="outline-list" id="outline-list"></ol>
+    </aside>
+    <div class="document-scroll" role="region" aria-label="Страницы документа" tabindex="0">
+      <div id="editor"></div>
+    </div>
+    <aside id="comments-list" class="panel" aria-label="Комментарии к документу" hidden></aside>
+    <aside id="changes-list" class="panel" aria-labelledby="changes-title" hidden>
+      <header class="dialog-header">
+        <h2 id="changes-title">Правки документа</h2>
+        <button id="changes-close" type="button" class="icon-control" aria-label="Закрыть список правок">×</button>
+      </header>
+      <p class="note" id="changes-status" role="status"></p>
+      <button id="combine-changes" type="button" disabled hidden>Объединить выбранные</button>
+      <ol class="outline-list" id="changes-entries"></ol>
+    </aside>
+    <aside id="panel" class="panel" aria-labelledby="versions-title" hidden>
+      <header class="dialog-header">
+        <h2 id="versions-title">Версии</h2>
+        <button type="button" id="panel-close" class="icon-control" aria-label="Закрыть версии и участников">×</button>
+      </header>
+      <ul id="versions" class="plain"></ul>
+      <p class="note">Версия — снимок документа с правками и комментариями на момент сохранения.</p>
+      <h2 style="margin-top:18px;">Участники</h2>
+      <ul id="member-list" class="plain"></ul>
+      <section id="invite-box" class="invite-section" hidden></section>
+      <p class="error" id="panel-error" role="alert"></p>
+    </aside>
+  </div>
+  <footer class="zoom-bar" role="group" aria-label="Масштаб страницы">
+    <span id="sync-status" class="note" role="status"></span>
+    <span id="status" class="note" role="status"></span>
+    <button type="button" id="zoom-out" aria-label="Уменьшить масштаб" disabled>−</button>
+    <button type="button" id="zoom-reset" aria-label="Вернуть масштаб 100%" disabled>100%</button>
+    <button type="button" id="zoom-in" aria-label="Увеличить масштаб" disabled>+</button>
+    <button type="button" id="zoom-fit" aria-pressed="false" disabled>По ширине</button>
+  </footer>
+  <dialog id="export-dialog" class="confirmation" aria-labelledby="export-heading">
+    <form method="dialog" class="inner">
+      <h2 id="export-heading">Какую редакцию скачать?</h2>
+      <p class="note" id="export-count"></p>
+      <label><input type="radio" name="edition" value="agreed" checked> Согласованная редакция</label>
+      <p class="note">Без открытых предложений и комментариев. Принятые правки остаются.</p>
+      <label><input type="radio" name="edition" value="proposed"> Со всеми предложениями</label>
+      <p class="note">В копию войдут даже несогласованные изменения, без разметки.</p>
+      <label><input type="radio" name="edition" value="markup"> С разметкой Word и комментариями</label>
+      <p class="note">Для согласования. В Word для Mac удаление и вставка могут выбираться отдельно.</p>
+      <div class="dialog-actions"><button value="cancel" type="button" id="export-cancel">Отмена</button>
+        <button value="save" class="primary" id="export-save">Скачать DOCX</button></div>
+    </form>
+  </dialog>
+  <dialog id="version-preview" class="version-preview" aria-labelledby="preview-title">
+    <header class="dialog-header">
+      <div><h2 id="preview-title"></h2><p class="note" id="preview-date"></p></div>
+      <a id="preview-download" class="button-link">Скачать DOCX</a>
+      <button id="preview-discuss" type="button" disabled hidden>Обсудить фрагмент</button>
+      <button id="preview-share" type="button" disabled hidden>Поделиться версией</button>
+      <button type="button" id="preview-close" class="icon-control" aria-label="Закрыть предпросмотр" autofocus>×</button>
+    </header>
+    <p id="preview-status" class="note" role="status"></p>
+    <div id="preview-content"></div>
+  </dialog>
+  <script type="module" src="./doc.js"></script>
+</body>
+</html>

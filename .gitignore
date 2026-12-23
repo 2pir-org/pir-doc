@@ -1,6 +1,7 @@
 node_modules
 data
 web/dist
+releases/*/vendor/svod/web/dist/
 *.log
 .DS_Store
 

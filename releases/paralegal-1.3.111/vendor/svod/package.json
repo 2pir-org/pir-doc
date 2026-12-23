@@ -1,0 +1,18 @@
+{
+  "name": "svod",
+  "pirDocCommit": "63065a836587c3eb7df41682b249b3630a84a64c",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "«Свод» — совместное редактирование DOCX: режим предложений, ветки комментариев и доступ ИИ-агентов через MCP; всё внутри своего контура",
+  "dependencies": {
+    "@hocuspocus/server": "2.15.3",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@superdoc-dev/sdk": "1.23.3",
+    "superdoc": "1.47.6",
+    "ws": "8.23.1",
+    "yjs": "13.6.33",
+    "zod": "4.4.3"
+  }
+}
