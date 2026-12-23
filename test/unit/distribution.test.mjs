@@ -4,17 +4,22 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
-test('Paralegal 1.3.111 · исходники редактора совпадают с обеими поставками для Astra Linux', () => {
-  const dir = 'releases/paralegal-1.3.111/';
-  const sha256 = value => createHash('sha256').update(value).digest('hex');
-  const sums = read(dir + 'SHA256SUMS');
-  assert.equal(sha256(sums), '607599c9a8b56ad9968fd235904add6d16cadc80d91ccc750e6d75da2049e7e1');
-  for (const line of sums.trimEnd().split('\n')) {
-    const [expected, path] = line.split('  ');
-    if (!path.startsWith('vendor/svod/web/dist/')) assert.equal(sha256(read(dir + path)), expected, path);
-  }
-  assert.ok(read('README.md').includes(dir));
-});
+for (const [version, digest] of [
+  ['1.3.111', '607599c9a8b56ad9968fd235904add6d16cadc80d91ccc750e6d75da2049e7e1'],
+  ['1.3.112', 'a59161fb27b5ba265c07505f633216e4588e977ce64bb915b2444c367ea42a73'],
+]) {
+  test('Paralegal ' + version + ' · контрольные суммы исходников πR Doc', () => {
+    const dir = 'releases/paralegal-' + version + '/';
+    const sha256 = value => createHash('sha256').update(value).digest('hex');
+    const sums = read(dir + 'SHA256SUMS');
+    assert.equal(sha256(sums), digest);
+    for (const line of sums.trimEnd().split('\n')) {
+      const [expected, path] = line.split('  ');
+      if (!path.startsWith('vendor/svod/web/dist/')) assert.equal(sha256(read(dir + path)), expected, path);
+    }
+    assert.ok(read('README.md').includes(dir));
+  });
+}
 
 test('release · автономная сборка πR Doc, локальный запуск и лицензия', () => {
   assert.match(read('README.md'), /^# πR Doc\n/);
