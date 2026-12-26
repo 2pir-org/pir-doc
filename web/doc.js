@@ -264,7 +264,7 @@ async function main() {
   }) : null;
   // роли SuperDoc: editor, suggester, viewer; владельцу и редактору — editor (только он принимает чужие правки)
   const editorRole = canEdit ? 'editor' : doc.myRole;
-  const user = {id: me.id, name: me.name, email: me.email || `${me.id}@svod.local`};
+  const user = {id: me.id, name: me.name, email: me.email || `${me.id}@pir-doc.local`};
   user.color = authorColor(user);
   document.title = `${doc.title} — πR Doc`;
   $('title').textContent = doc.title;

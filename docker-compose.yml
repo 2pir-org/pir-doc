@@ -1,17 +1,18 @@
-# «Свод» одним контейнером. Данные — именованный том; снаружи — один порт.
+# πR Doc одним контейнером. Данные — именованный том; снаружи — один порт.
 #   docker compose up -d --build
-# Перед публикацией задайте SVOD_PUBLIC_URL (адрес, по которому пользователи открывают программу).
+# Перед публикацией задайте PIR_DOC_PUBLIC_URL (адрес, по которому пользователи открывают программу).
 services:
-  svod:
+  pir-doc:
     build: .
-    image: svod:local
+    image: pir-doc:local
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      SVOD_PUBLIC_URL: ${SVOD_PUBLIC_URL:-}
+      PIR_DOC_PUBLIC_URL: ${PIR_DOC_PUBLIC_URL:-${SVOD_PUBLIC_URL:-}}
     volumes:
-      - svod-data:/data
+      - pir-doc-data:/data
     restart: unless-stopped
 
 volumes:
-  svod-data:
+  pir-doc-data:
+    name: ${PIR_DOC_VOLUME:-${COMPOSE_PROJECT_NAME}_pir-doc-data}

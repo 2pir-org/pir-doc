@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// «Свод» — точка входа сервера: HTTP (страницы, API), комнаты совместной работы и MCP на одном порту.
+// πR Doc — точка входа сервера: HTTP (страницы, API), комнаты совместной работы и MCP на одном порту.
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, stripBasePath } from './config.mjs';
@@ -45,7 +45,7 @@ export function createApp({ env = process.env, log = console.log } = {}) {
         httpServer.once('error', reject);
         httpServer.listen(config.port, config.host, resolve);
       });
-      // фактический порт: при SVOD_PORT=0 его выбирает система
+      // фактический порт: при PIR_DOC_PORT=0 его выбирает система
       const port = httpServer.address()?.port ?? config.port;
       // движок документов и комнаты соединяются по этому порту
       config.port = port;
@@ -67,9 +67,10 @@ export function createApp({ env = process.env, log = console.log } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const app = await createApp();
   const port = await app.listen();
-  console.log(`Свод запущен: порт ${port}, данные в ${app.config.dataDir}; интерфейс — http://localhost:${port}/`);
+  console.log(`πR Doc запущен: порт ${port}, данные в ${app.config.dataDir}; интерфейс — http://localhost:${port}/`);
   // строка готовности: портал DSH читает её и знает адрес программы
-  console.log('SVOD_READY ' + JSON.stringify({
+  const marker = process.env.PIR_DOC_DATA == null && process.env.SVOD_DATA != null ? 'SVOD_READY ' : 'PIR_DOC_READY ';
+  console.log(marker + JSON.stringify({
     host: app.config.host,
     port,
     basePath: app.config.basePath,

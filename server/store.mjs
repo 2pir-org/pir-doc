@@ -33,7 +33,7 @@ export class Store {
   createUser({ name, email = '', externalId = null }) {
     const user = { id: randomUUID(), name, email, createdAt: new Date().toISOString() };
     if (externalId) user.externalId = String(externalId);
-    const token = newToken('svod');
+    const token = newToken('pir-doc');
     this.users.data[user.id] = { ...user, tokenHash: sha256(token) };
     this.users.save();
     return { user, token };
@@ -69,7 +69,7 @@ export class Store {
     const tokenHash = sha256(this.config.agentToken);
     const current = this.users.data[AGENT_ID];
     if (current && current.name === name && current.tokenHash === tokenHash) return this.publicUser(current);
-    this.users.data[AGENT_ID] = { id: AGENT_ID, name, email: 'agent@svod.local', createdAt: current?.createdAt ?? new Date().toISOString(), agent: true, tokenHash };
+    this.users.data[AGENT_ID] = { id: AGENT_ID, name, email: 'agent@pir-doc.local', createdAt: current?.createdAt ?? new Date().toISOString(), agent: true, tokenHash };
     this.users.save();
     return this.publicUser(this.users.data[AGENT_ID]);
   }
@@ -219,8 +219,8 @@ export class Store {
   }
 
   // ---- приглашения ----
-  #inviteToken(id) {
-    const signature = createHmac('sha256', this.config.secret).update('svod-invite:' + id).digest('base64url');
+  #inviteToken(id, prefix = 'pir-doc-invite:') {
+    const signature = createHmac('sha256', this.config.secret).update(prefix + id).digest('base64url');
     return `invite_${id}.${signature}`;
   }
 
@@ -246,7 +246,9 @@ export class Store {
         && this.hasRole(this.roleIn(document, invite.createdBy), 'editor'))
       .sort(([, a], [, b]) => b.createdAt - a.createdAt)
       .map(([key, {id, role, createdAt, expiresAt}]) => {
-        const token = id && this.#inviteToken(id);
+        let token = id && this.#inviteToken(id);
+        // Старую ссылку можно показать только при совпадении с сохранённым отпечатком.
+        if (token && sha256(token) !== key) token = this.#inviteToken(id, 'svod-invite:');
         return {id: id ?? key, role, createdAt, expiresAt, token: token && sha256(token) === key ? token : null};
       });
   }

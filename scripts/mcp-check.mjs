@@ -1,13 +1,13 @@
-// Прогон MCP «Свода» настоящим клиентом MCP SDK: список инструментов и рабочий цикл агента по документу.
-//   node scripts/mcp-check.mjs <адрес /mcp> (токен в SVOD_CHECK_TOKEN)
+// Прогон MCP πR Doc настоящим клиентом MCP SDK: список инструментов и рабочий цикл агента по документу.
+//   node scripts/mcp-check.mjs <адрес /mcp> (токен в PIR_DOC_CHECK_TOKEN)
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const [base = 'http://127.0.0.1:8099'] = process.argv.slice(2);
-const token = process.env.SVOD_CHECK_TOKEN;
-if (!token) throw new Error('Задайте SVOD_CHECK_TOKEN');
+const token = (process.env.PIR_DOC_CHECK_TOKEN ?? process.env.SVOD_CHECK_TOKEN);
+if (!token) throw new Error('Задайте PIR_DOC_CHECK_TOKEN');
 const transport = new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
-const client = new Client({ name: 'svod-check', version: '1.0.0' });
+const client = new Client({ name: 'pir-doc-check', version: '1.0.0' });
 await client.connect(transport);
 const show = (label, result) => console.log(`${label}: ${result.isError ? 'ОШИБКА ' : ''}${result.content?.[0]?.text?.slice(0, 420) ?? JSON.stringify(result).slice(0, 200)}`);
 

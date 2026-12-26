@@ -1,4 +1,4 @@
-// «Свод» под базовым путём портала DSH: маршруты, рамка, вход по утверждению, адрес комнаты.
+// πR Doc под базовым путём портала DSH: маршруты, рамка, вход по утверждению, адрес комнаты.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -7,19 +7,19 @@ import { join } from 'node:path';
 import { createApp } from '../../server/index.mjs';
 import { signAssertion } from '../../server/auth.mjs';
 
-const BASE = '/paralegal-plugins/svod';
+const BASE = '/paralegal-plugins/pir-doc';
 
-test('«Свод» под базовым путём: маршруты, рамка, вход по утверждению, адрес комнаты', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'svod-base-'));
+test('πR Doc под базовым путём: маршруты, рамка, вход по утверждению, адрес комнаты', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-base-'));
   const port = 30000 + Math.floor(Math.random() * 20000);
   const origin = `http://127.0.0.1:${port}`;
   const app = await createApp({
     env: {
-      SVOD_DATA: dataDir,
-      SVOD_PORT: String(port),
-      SVOD_HOST: '127.0.0.1',
-      SVOD_BASE_PATH: BASE,
-      SVOD_FRAME_ANCESTORS: "'self'",
+      PIR_DOC_DATA: dataDir,
+      PIR_DOC_PORT: String(port),
+      PIR_DOC_HOST: '127.0.0.1',
+      PIR_DOC_BASE_PATH: BASE,
+      PIR_DOC_FRAME_ANCESTORS: "'self'",
     },
     log: () => {},
   });

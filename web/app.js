@@ -11,10 +11,10 @@ const plurals = new Intl.PluralRules('ru-RU');
 const collator = new Intl.Collator('ru-RU', {sensitivity: 'base', numeric: true});
 const scopeButtons = [...document.querySelectorAll('[data-scope]')];
 const sortField = $('document-sort');
-const librarySettings = 'svod-library-view';
+const librarySettings = 'pir-doc-library-view';
 let scope = 'all';
 try {
-  const saved = JSON.parse(sessionStorage.getItem(librarySettings));
+  const saved = JSON.parse(sessionStorage.getItem(librarySettings) ?? sessionStorage.getItem('svod-library-view'));
   if (scopeButtons.some(button => button.dataset.scope === saved?.scope)) scope = saved.scope;
   if ([...sortField.options].some(option => option.value === saved?.sort)) sortField.value = saved.sort;
 } catch {}

@@ -134,7 +134,7 @@ test('release · владелец видит ключ один раз и вхо�
   const dir = mkdtempSync(join(tmpdir(), 'pir-doc-login-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
   const base = 'http://127.0.0.1:' + port;
-  const app = await createApp({env:{SVOD_DATA:dir, SVOD_PORT:String(port), SVOD_HOST:'127.0.0.1'}, log:()=>{}});
+  const app = await createApp({env:{PIR_DOC_DATA:dir, PIR_DOC_PORT:String(port), PIR_DOC_HOST:'127.0.0.1'}, log:()=>{}});
   t.after(async () => {await app.close(); rmSync(dir, {recursive:true,force:true});});
   await app.listen();
   const post = (url, data) => fetch(base + url, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(data)});

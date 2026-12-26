@@ -1,5 +1,5 @@
-// Сквозная проверка «Свода» по приёмке ТЗ (пункт 11): два сотрудника и агент на одном DOCX.
-// Запуск: node test/e2e.mjs   (нужен Chromium: путь в SVOD_CHROME, иначе ищется в кэше Playwright)
+// Сквозная проверка πR Doc по приёмке ТЗ (пункт 11): два сотрудника и агент на одном DOCX.
+// Запуск: node test/e2e.mjs   (нужен Chromium: путь в PIR_DOC_CHROME, иначе ищется в кэше Playwright)
 import { chromium } from 'playwright-core';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,18 +10,18 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createApp } from '../server/index.mjs';
 
 // отдельно запущенный браузер с временным профилем: профиль пользователя не затрагивается
-const CHROME = process.env.SVOD_CHROME ?? [
+const CHROME = (process.env.PIR_DOC_CHROME ?? process.env.SVOD_CHROME) ?? [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Yandex.app/Contents/MacOS/Yandex',
   '/usr/bin/chromium',
   '/usr/bin/google-chrome',
 ].find((file) => existsSync(file));
-if (!CHROME) { console.error('не найден Chromium: задайте SVOD_CHROME'); process.exit(2); }
+if (!CHROME) { console.error('не найден Chromium: задайте PIR_DOC_CHROME'); process.exit(2); }
 
-const dataDir = mkdtempSync(join(tmpdir(), 'svod-e2e-'));
+const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-e2e-'));
 const port = 20000 + Math.floor(Math.random() * 20000);
 const base = `http://127.0.0.1:${port}`;
-const app = await createApp({ env: { SVOD_DATA: dataDir, SVOD_PORT: String(port), SVOD_HOST: '127.0.0.1' }, log: () => {} });
+const app = await createApp({ env: { PIR_DOC_DATA: dataDir, PIR_DOC_PORT: String(port), PIR_DOC_HOST: '127.0.0.1' }, log: () => {} });
 await app.listen();
 const { store, auth } = app;
 const results = [];
@@ -35,7 +35,7 @@ const browser = await chromium.launch({ executablePath: CHROME, headless: true }
 const external = new Set();
 async function openPage(user, path) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
-  await context.addCookies([{ name: 'svod_session', value: auth.issueSession(user.id), url: base, httpOnly: true, sameSite: 'Lax' }]);
+  await context.addCookies([{ name: 'pir_doc_session', value: auth.issueSession(user.id), url: base, httpOnly: true, sameSite: 'Lax' }]);
   const page = await context.newPage();
   page.on('request', (r) => { if (!r.url().startsWith(base)) external.add(new URL(r.url()).host); });
   page.on('pageerror', (e) => console.log(`  [страница ${user.name}: ошибка] ${String(e).slice(0, 160)}`));
@@ -61,7 +61,7 @@ const docApi = (page, method, params) => page.evaluate(async ({ method, params }
 }, { method, params });
 
 // MCP-клиент агента
-const mcp = new Client({ name: 'svod-e2e', version: '1' });
+const mcp = new Client({ name: 'pir-doc-e2e', version: '1' });
 await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { Authorization: `Bearer ${agentToken}` } } }));
 const tool = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); if (r.isError) throw new Error(r.content[0].text); return JSON.parse(r.content[0].text); };
 

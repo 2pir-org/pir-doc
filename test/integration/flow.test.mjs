@@ -15,10 +15,10 @@ import { createApp } from '../../server/index.mjs';
 Object.assign(globalThis, { WebSocket });
 
 test('интеграционный прогон: API, комнаты, MCP', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'svod-int-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-int-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
   const base = `http://127.0.0.1:${port}`;
-  const app = await createApp({ env: { SVOD_DATA: dataDir, SVOD_PORT: String(port), SVOD_HOST: '127.0.0.1' }, log: () => {} });
+  const app = await createApp({ env: { PIR_DOC_DATA: dataDir, PIR_DOC_PORT: String(port), PIR_DOC_HOST: '127.0.0.1' }, log: () => {} });
   await app.listen();
   let mcp;
   t.after(async () => {
@@ -67,7 +67,7 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     });
     assert.equal(await join('мусор'), 'disconnected');
     const stranger = app.store.createUser({ name: 'Посторонний' }).user;
-    assert.equal((await call(`/api/documents/${ctx.doc}`, { cookie: `svod_session=${app.auth.issueSession(stranger.id)}` })).status, 404);
+    assert.equal((await call(`/api/documents/${ctx.doc}`, { cookie: `pir_doc_session=${app.auth.issueSession(stranger.id)}` })).status, 404);
     const ticket = await call(`/api/documents/${ctx.doc}/collab-token`, { cookie: ctx.cookie });
     assert.equal(ticket.status, 200);
     assert.equal(await join(ticket.data.token), 'synced');
@@ -91,7 +91,7 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
 
   await t.test('MCP: без токена не пускает; агент не допущен, пока его не добавили', async () => {
     assert.equal((await fetch(`${base}/mcp`, { method: 'POST' })).status, 401);
-    mcp = new Client({ name: 'svod-test', version: '1' });
+    mcp = new Client({ name: 'pir-doc-test', version: '1' });
     await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { Authorization: `Bearer ${app.config.agentToken}` } } }));
     const listed = await mcp.callTool({ name: 'list_documents', arguments: {} });
     assert.deepEqual(JSON.parse(listed.content[0].text), []);
@@ -125,7 +125,7 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
   await t.test('наблюдатель читает комнату без выгрузки исходника и версий', async () => {
     const viewer = app.store.createUser({name: 'Наблюдатель'}).user;
     const doc = app.store.getDocument(ctx.doc);
-    const cookie = 'svod_session=' + app.auth.issueSession(viewer.id);
+    const cookie = 'pir_doc_session=' + app.auth.issueSession(viewer.id);
     app.store.setMember(doc, viewer.id, 'viewer');
     const path = '/api/documents/' + ctx.doc;
     assert.equal((await call(path + '/collab-token', {cookie})).status, 200);
@@ -183,7 +183,7 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     assert.ok(readFileSync(app.store.sourcePath(ctx.doc)).equals(readFileSync(fixture)));
     assert.equal((await call(`/api/documents/${ctx.doc}/versions/1.docx`)).status, 401);
     const stranger = app.store.createUser({ name: 'Ещё один' }).user;
-    assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: `svod_session=${app.auth.issueSession(stranger.id)}` })).status, 404);
+    assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: `pir_doc_session=${app.auth.issueSession(stranger.id)}` })).status, 404);
     await assert.rejects(app.rooms.changeAsAgent(ctx.doc, async () => {
       assert.equal((await call(`/api/documents/${ctx.doc}`, { method: 'DELETE', cookie: ctx.cookie })).status, 204);
     }), /отозван/);

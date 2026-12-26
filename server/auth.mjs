@@ -2,7 +2,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { AGENT_ID } from './store.mjs';
 
-export const SESSION_COOKIE = 'svod_session';
+export const SESSION_COOKIE = 'pir_doc_session';
 
 const sign = (secret, value) => createHmac('sha256', secret).update(value).digest('base64url');
 const equal = (a, b) => {
@@ -114,6 +114,16 @@ export function parseCookies(header = '') {
     if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
   }
   return out;
+}
+
+export function readSessionCookie(header) {
+  const values = parseCookies(header);
+  return values[SESSION_COOKIE] ?? values.svod_session;
+}
+
+export function clearSessionCookies(secure) {
+  const expired = sessionCookie(null, secure);
+  return [expired, expired.replace(/^pir_doc_session=/, 'svod_session=')];
 }
 
 export function sessionCookie(value, secure) {

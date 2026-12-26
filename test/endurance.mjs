@@ -12,7 +12,7 @@ import {createApp} from '../server/index.mjs';
 const duration = Number(process.env.PIR_TEST_HOURS ?? 0) * 3600000;
 assert.ok(Number.isFinite(duration) && duration >= 0);
 const dir = mkdtempSync(join(tmpdir(), 'pir-doc-load-'));
-const env = {SVOD_HOST: '127.0.0.1', SVOD_PORT: '0', SVOD_DATA: dir};
+const env = {PIR_DOC_HOST: '127.0.0.1', PIR_DOC_PORT: '0', PIR_DOC_DATA: dir};
 const app = createApp({env, log: () => {}});
 const {store, agent, auth} = app;
 const ownerId = store.createUser({name: 'Испытатель'}).user.id;
@@ -92,7 +92,7 @@ async function complexCycle(browser) {
       store.setMember(doc, user.id, 'editor');
       const context = await browser.newContext();
       contexts.push(context);
-      await context.addCookies([{name: 'svod_session', value: auth.issueSession(user.id), url: base, httpOnly: true}]);
+      await context.addCookies([{name: 'pir_doc_session', value: auth.issueSession(user.id), url: base, httpOnly: true}]);
       const page = await context.newPage();
       await page.goto(base + '/doc.html?id=' + doc.id);
       await page.waitForFunction(() => window.__ready, null, {timeout: 90000});
@@ -168,7 +168,7 @@ async function cycle(size, browser) {
     const url = 'http://127.0.0.1:' + app.config.port;
     const context = await browser.newContext();
     try {
-      await context.addCookies([{name: 'svod_session', value: auth.issueSession(ownerId), url, httpOnly: true}]);
+      await context.addCookies([{name: 'pir_doc_session', value: auth.issueSession(ownerId), url, httpOnly: true}]);
       const page = await context.newPage();
       await page.goto(url + '/doc.html?id=' + doc.id);
       await page.waitForFunction(() => window.__ready && window.__superdoc.activeEditor.doc.trackChanges.list({}).total === 1,
@@ -212,7 +212,7 @@ try {
     previous = now;
     const last = now - start >= duration;
     const browser = !cycles || last ? await chromium.launch({headless: true, executablePath:
-      process.env.SVOD_CHROME ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium')}) : null;
+      (process.env.PIR_DOC_CHROME ?? process.env.SVOD_CHROME) ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium')}) : null;
     try {
       if (browser) await complexCycle(browser);
       for (const size of sizes) await cycle(size, browser);

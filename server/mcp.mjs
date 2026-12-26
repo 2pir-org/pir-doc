@@ -21,7 +21,7 @@ const ok = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, n
 const fail = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
 
 export function buildMcpServer(ctx) {
-  const server = new McpServer({ name: 'svod', version });
+  const server = new McpServer({ name: 'pir-doc', version });
   const access = (id) => {
     const document = ctx.store.getDocument(id);
     if (!document || !ctx.store.roleIn(document, AGENT_ID)) throw new ToolError(`Агент не допущен к документу ${id}: владелец документа должен добавить агента (в интерфейсе документа — «Добавить агента»).`);

@@ -7,7 +7,7 @@ import { loadConfig } from './config.mjs';
 import { Store, AGENT_ID } from './store.mjs';
 
 const env = { ...process.env };
-// команды работают с тем же каталогом данных, что и сервер (SVOD_DATA)
+// команды работают с тем же каталогом данных, что и сервер (PIR_DOC_DATA)
 const config = loadConfig(env);
 const store = new Store(config);
 const [group, action, ...rest] = process.argv.slice(2);

@@ -13,7 +13,7 @@ const xml = (file, part) => execFileSync('unzip', ['-p', file, 'word/' + part + 
 
 test('Одна замена срока — одно решение', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pir-doc-change-'));
-  const app = createApp({env: {SVOD_DATA: dir, SVOD_PORT: '0'}, log: () => {}});
+  const app = createApp({env: {PIR_DOC_DATA: dir, PIR_DOC_PORT: '0'}, log: () => {}});
   const {store, agent} = app;
   t.after(async () => {
     await agent.dispose();

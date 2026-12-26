@@ -8,8 +8,8 @@ import { Store, AGENT_ID } from '../../server/store.mjs';
 import { Auth, parseCookies, sessionCookie } from '../../server/auth.mjs';
 
 const setup = (t, env = {}) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'svod-unit-'));
-  const config = loadConfig({ SVOD_DATA: dataDir, ...env });
+  const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-unit-'));
+  const config = loadConfig({ PIR_DOC_DATA: dataDir, ...env });
   const store = new Store(config);
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   return { config, store, auth: new Auth(config, store) };
@@ -27,10 +27,10 @@ test('сессия: подписанная cookie читается назад, �
 });
 
 test('cookie сессии: HttpOnly, SameSite=Lax, Secure только по https; разбор заголовка', () => {
-  assert.equal(sessionCookie('abc', false), 'svod_session=abc; Path=/; HttpOnly; SameSite=Lax');
+  assert.equal(sessionCookie('abc', false), 'pir_doc_session=abc; Path=/; HttpOnly; SameSite=Lax');
   assert.match(sessionCookie('abc', true), /; Secure$/);
   assert.match(sessionCookie(null, false), /Max-Age=0/);
-  assert.deepEqual(parseCookies('a=1; svod_session=x.y.z; b=2'), { a: '1', svod_session: 'x.y.z', b: '2' });
+  assert.deepEqual(parseCookies('a=1; pir_doc_session=x.y.z; b=2'), { a: '1', pir_doc_session: 'x.y.z', b: '2' });
 });
 
 test('ключ входа хранится только хешем', (t) => {
@@ -81,7 +81,7 @@ test('роли: владелец больше редактора, редакто
 });
 
 test('приглашение: одноразовое, без роли владельца, с истёкшим сроком', async (t) => {
-  const { config, store } = setup(t, { SVOD_INVITE_TTL_HOURS: '0' });
+  const { config, store } = setup(t, { PIR_DOC_INVITE_TTL_HOURS: '0' });
   const anna = store.createUser({ name: 'Анна' }).user;
   const doc = store.createDocument({ title: 'Д', ownerId: anna.id, tempDocx: new URL('../fixtures/contract.docx', import.meta.url).pathname });
   assert.throws(() => store.createInvite({ documentId: doc.id, role: 'owner', createdBy: anna.id }));
@@ -118,8 +118,22 @@ test('документ: участники, удаление, версии по 
 test('каталог данных создаётся, секреты — файлы с правами 0600 и не в журнале', (t) => {
   const { config } = setup(t);
   assert.ok(config.secret.length >= 32);
-  assert.ok(config.agentToken.startsWith('svod_agent_'));
+  assert.ok(config.agentToken.startsWith('pir_doc_agent_'));
   for (const name of ['.secret', '.agent-token']) {
     assert.equal((statSync(join(config.dataDir, name)).mode & 0o777).toString(8), '600', name);
   }
+});
+
+test('ранее выданное приглашение восстанавливается по отпечатку только до погашения', async t => {
+  const {createHash, createHmac} = await import('node:crypto');
+  const {config, store} = setup(t);
+  const owner = store.createUser({name: 'Автор'}).user;
+  const doc = store.createDocument({title: 'Д', ownerId: owner.id, tempDocx: new URL('../fixtures/contract.docx', import.meta.url).pathname});
+  const id = 'old-invite';
+  const token = 'invite_' + id + '.' + createHmac('sha256', config.secret).update('svod-invite:' + id).digest('base64url');
+  const key = createHash('sha256').update(token).digest('hex');
+  store.invites.data[key] = {id, documentId: doc.id, role: 'viewer', createdBy: owner.id, expiresAt: Date.now() + 60000};
+  assert.equal(store.listInvites(doc, owner.id)[0].token, token);
+  assert.equal(store.takeInvite(token).role, 'viewer');
+  assert.equal(store.takeInvite(token), null);
 });

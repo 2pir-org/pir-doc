@@ -27,7 +27,7 @@ export class AgentBridge {
     this.store = store;
     this.log = log;
     // адрес комнаты для движка: своя машина и фактический порт. Порт известен
-    // только после прослушивания (при SVOD_PORT=0 его выбирает система), поэтому
+    // только после прослушивания (при PIR_DOC_PORT=0 его выбирает система), поэтому
     // адрес берётся в момент использования, а не при создании моста.
     this.opened = new Map();
     this.operations = new Map();
@@ -80,7 +80,7 @@ export class AgentBridge {
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
         const client = this.createClient(this.auth.issueAgentTicket(), {
-          name: this.config.agentName, email: 'agent@svod.local',
+          name: this.config.agentName, email: 'agent@pir-doc.local',
         });
         await client.connect();
         return client;
@@ -95,7 +95,7 @@ export class AgentBridge {
   createClient(token, { name, email }) {
     this.repairHostSignature();
     return new SuperDocClient({
-      env: { ...process.env, SVOD_ROOM_TOKEN: token },
+      env: { ...process.env, PIR_DOC_ROOM_TOKEN: token },
       user: { name, email },
       defaultChangeMode: 'tracked',
       requestTimeoutMs: 120_000,
@@ -104,7 +104,7 @@ export class AgentBridge {
   }
 
   collaboration(documentId) {
-    return { providerType: 'hocuspocus', url: this.wsUrl, documentId, tokenEnv: 'SVOD_ROOM_TOKEN', syncTimeoutMs: 30_000 };
+    return { providerType: 'hocuspocus', url: this.wsUrl, documentId, tokenEnv: 'PIR_DOC_ROOM_TOKEN', syncTimeoutMs: 30_000 };
   }
 
   // открыть комнату документа (с затравкой из DOCX, если комната ещё пуста)
@@ -287,7 +287,7 @@ export class AgentBridge {
           documentId: document.id, onCommentsUpdate: event => events.push(event),
           ydoc, collaborationIsReady: true, isHeadless: true, isCommentsEnabled: true,
           documentMode: 'suggesting', telemetry: {enabled: false},
-          user: {name: this.config.agentName, email: 'agent@svod.local'},
+          user: {name: this.config.agentName, email: 'agent@pir-doc.local'},
         });
         try {
           const api = editor.doc;
@@ -446,7 +446,7 @@ function discussions(comments, changes, includeResolved = false) {
   for (const change of changes) for (const key of revisionKeys(change)) ids.set(key, change.id);
   return comments.filter(c => isDiscussion(c) && (includeResolved || c.status !== 'resolved')).map(c => {
     const ref = c.trackedChangeLink?.trackedChangeId;
-    const text = ref && c.creatorEmail === 'agent@svod.local'
+    const text = ref && ['agent@pir-doc.local', 'agent@svod.local'].includes(c.creatorEmail)
       ? c.text?.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&') : c.text;
     return { id: c.id, parentId: c.parentCommentId ?? null, author: c.creatorName, text,
       changeId: ids.get(ref) ?? ref, anchoredText: c.anchoredText, status: c.status,

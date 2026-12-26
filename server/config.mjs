@@ -1,4 +1,4 @@
-// Настройки «Свода»: каталог данных, порт, секреты. Секреты в журнал не пишутся.
+// Настройки πR Doc: каталог данных, порт, секреты. Секреты в журнал не пишутся.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -26,9 +26,9 @@ export function normalizeBasePath(value) {
  * @returns {string} абсолютный путь каталога данных.
  */
 export function resolveDataDir(env = process.env) {
-  const raw = String(env.SVOD_DATA ?? '').trim();
+  const raw = String(env.PIR_DOC_DATA ?? env.SVOD_DATA ?? '').trim();
   if (!raw) return resolve('data');
-  if (!raw.startsWith('/')) throw new Error('SVOD_DATA должен быть абсолютным путём: ' + raw);
+  if (!raw.startsWith('/')) throw new Error('PIR_DOC_DATA должен быть абсолютным путём: ' + raw);
   return resolve(raw);
 }
 
@@ -47,6 +47,11 @@ export function stripBasePath(pathname, basePath) {
 }
 
 export function loadConfig(env = process.env) {
+  // Установленные службы могут ещё передавать прежние имена настроек.
+  const legacy = Object.entries(env).filter(([key]) => key.startsWith('SVOD_'));
+  if (legacy.length) {
+    env = {...Object.fromEntries(legacy.map(([key, value]) => ['PIR_DOC_' + key.slice(5), value])), ...env};
+  }
   const dataDir = resolveDataDir(env);
   const filesDir = join(dataDir, 'files');
   const roomsDir = join(dataDir, 'rooms');
@@ -54,34 +59,34 @@ export function loadConfig(env = process.env) {
 
   // секрет подписи сессий и комната-токенов: из окружения, иначе из каталога данных, иначе создаётся один раз
   const secretFile = join(dataDir, '.secret');
-  if (!env.SVOD_SECRET && !readSecret(secretFile)) writeSecret(secretFile, randomBytes(32).toString('hex'));
-  const secret = env.SVOD_SECRET || readSecret(secretFile);
+  if (!env.PIR_DOC_SECRET && !readSecret(secretFile)) writeSecret(secretFile, randomBytes(32).toString('hex'));
+  const secret = env.PIR_DOC_SECRET || readSecret(secretFile);
 
   // токен агента — им ИИ-агент (через MCP) входит в программу как участник с правом предложений
   const agentTokenFile = join(dataDir, '.agent-token');
-  if (!env.SVOD_AGENT_TOKEN && !readSecret(agentTokenFile)) writeSecret(agentTokenFile, `svod_agent_${randomBytes(24).toString('base64url')}`);
-  const agentToken = env.SVOD_AGENT_TOKEN || readSecret(agentTokenFile);
+  if (!env.PIR_DOC_AGENT_TOKEN && !readSecret(agentTokenFile)) writeSecret(agentTokenFile, `pir_doc_agent_${randomBytes(24).toString('base64url')}`);
+  const agentToken = env.PIR_DOC_AGENT_TOKEN || readSecret(agentTokenFile);
 
   return {
     dataDir,
     filesDir,
     roomsDir,
     // слушаем только свою машину: программа внутри контура, наружу выходит порт DSH
-    host: env.SVOD_HOST ?? '127.0.0.1',
+    host: env.PIR_DOC_HOST ?? '127.0.0.1',
     // 0 — свободный порт выбирает система; фактический порт сервер сообщает при старте
-    port: Number(env.SVOD_PORT ?? 8080),
+    port: Number(env.PIR_DOC_PORT ?? 8080),
     // базовый путь: под ним программу видно снаружи (портал DSH, ссылка-приглашение, адрес комнаты)
-    basePath: normalizeBasePath(env.SVOD_BASE_PATH ?? ''),
+    basePath: normalizeBasePath(env.PIR_DOC_BASE_PATH ?? ''),
     // кому программу разрешено встраивать в рамку: по умолчанию — никому
-    frameAncestors: String(env.SVOD_FRAME_ANCESTORS ?? "'none'").trim() || "'none'",
-    publicUrl: (env.SVOD_PUBLIC_URL ?? '').replace(/\/+$/, ''),
+    frameAncestors: String(env.PIR_DOC_FRAME_ANCESTORS ?? "'none'").trim() || "'none'",
+    publicUrl: (env.PIR_DOC_PUBLIC_URL ?? '').replace(/\/+$/, ''),
     secret,
     agentToken,
-    agentName: env.SVOD_AGENT_NAME ?? 'Агент',
-    webDist: resolve(env.SVOD_WEB_DIST ?? 'web/dist'),
+    agentName: env.PIR_DOC_AGENT_NAME ?? 'Агент',
+    webDist: resolve(env.PIR_DOC_WEB_DIST ?? 'web/dist'),
     collabPath: '/collab',
     // срок действия приглашения и сессии входа
-    inviteTtlMs: Number(env.SVOD_INVITE_TTL_HOURS ?? 24 * 7) * 3600_000,
-    sessionTtlMs: Number(env.SVOD_SESSION_TTL_HOURS ?? 24 * 14) * 3600_000,
+    inviteTtlMs: Number(env.PIR_DOC_INVITE_TTL_HOURS ?? 24 * 7) * 3600_000,
+    sessionTtlMs: Number(env.PIR_DOC_SESSION_TTL_HOURS ?? 24 * 14) * 3600_000,
   };
 }

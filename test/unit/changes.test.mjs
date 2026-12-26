@@ -21,7 +21,7 @@ test('замена в абзаце с разным оформлением, за�
     '10</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> (десяти) </w:t></w:r><w:r><w:t>рабочих дней'));
   execFileSync('zip', ['-q', file, part], {cwd: dir});
   const editor = await Editor.open(readFileSync(file), {
-    telemetry: {enabled: false}, user: {name: 'Юрист', email: 'test@svod.local'}, documentMode: 'suggesting',
+    telemetry: {enabled: false}, user: {name: 'Юрист', email: 'test@pir-doc.local'}, documentMode: 'suggesting',
   });
   t.after(() => editor.destroy());
   const api = editor.doc;
@@ -47,7 +47,7 @@ test('замена в абзаце с разным оформлением, за�
 test('Чистовик сохраняет согласованный срок до решения по предложению', async t => {
   const {exportAgreed} = await import('../../server/changes.mjs');
   const data = readFileSync(new URL('../fixtures/contract.docx', import.meta.url));
-  const options = {telemetry: {enabled: false}, user: {name: 'Юрист', email: 'test@svod.local'}};
+  const options = {telemetry: {enabled: false}, user: {name: 'Юрист', email: 'test@pir-doc.local'}};
   const source = await Editor.open(data, options);
   t.after(() => source.destroy());
   const original = '10 (десяти) рабочих дней';

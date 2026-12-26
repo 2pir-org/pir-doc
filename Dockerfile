@@ -1,4 +1,4 @@
-# Образ «Свода»: сборка страниц и сервер на Node.js, данные — в томе /data.
+# Образ πR Doc: сборка страниц и сервер на Node.js, данные — в томе /data.
 # Редактор, комнаты и MCP доступны на одном порту. Движок документов запускается внутри контейнера.
 
 FROM node:24-bookworm-slim AS build
@@ -12,7 +12,7 @@ RUN npx vite build
 
 FROM node:24-bookworm-slim
 WORKDIR /app
-ENV NODE_ENV=production SVOD_DATA=/data SVOD_PORT=8080 SVOD_HOST=0.0.0.0
+ENV NODE_ENV=production PIR_DOC_DATA=/data PIR_DOC_PORT=8080 PIR_DOC_HOST=0.0.0.0
 COPY package.json package-lock.json ./
 # playwright-core и vite — средства разработки, в образ не попадают
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force

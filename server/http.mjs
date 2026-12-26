@@ -4,7 +4,7 @@ import { createReadStream, existsSync, statSync, unlinkSync, writeFileSync } fro
 import { createRequire } from 'node:module';
 import { join, normalize } from 'node:path';
 import { AGENT_ID, ROLES, summarize } from './store.mjs';
-import { parseCookies, readBody, readJson, SESSION_COOKIE, sessionCookie, verifyAssertion } from './auth.mjs';
+import { readSessionCookie, readBody, readJson, clearSessionCookies, sessionCookie, verifyAssertion } from './auth.mjs';
 import { stripBasePath } from './config.mjs';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.ico': 'image/x-icon' };
@@ -41,7 +41,7 @@ export function createHttpHandler(ctx) {
   const base = (req) => (config.publicUrl || `${secure(req) ? 'https' : 'http'}://${req.headers.host}`).replace(/\/+$/, '') + config.basePath;
   const currentUser = (req) => {
     const bearer = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '');
-    return bearer ? store.userByToken(bearer[1]) : auth.parseSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+    return bearer ? store.userByToken(bearer[1]) : auth.parseSession(readSessionCookie(req.headers.cookie));
   };
   const needUser = (req) => currentUser(req) ?? (() => { throw new HttpError(401, 'нужен вход'); })();
   const needDocument = (req, id, minRole) => {
@@ -90,7 +90,7 @@ export function createHttpHandler(ctx) {
 
   const routes = [
     // bootstrap: пользователей ещё нет — первый зашедший создаёт свою учётную запись сам
-    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'svod', version, bootstrap: !Object.keys(store.users.data).some((id) => id !== AGENT_ID) })],
+    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'pir-doc', version, bootstrap: !Object.keys(store.users.data).some((id) => id !== AGENT_ID) })],
     ['GET', /^\/api\/users\/me$/, (req) => store.publicUser(needUser(req)) ?? {}],
     ['POST', /^\/api\/users$/, async (req, res) => {
       jsonMutation(req);
@@ -119,7 +119,7 @@ export function createHttpHandler(ctx) {
       if (!found) throw new HttpError(401, 'неверный ключ');
       setSession(res, req, found);
     }],
-    ['DELETE', /^\/api\/session$/, (req, res) => send(res, 204, '', { 'set-cookie': sessionCookie(null, secure(req)) })],
+    ['DELETE', /^\/api\/session$/, (req, res) => send(res, 204, '', { 'set-cookie': clearSessionCookies(secure(req)) })],
 
     ['GET', /^\/api\/documents$/, (req) => { const userId = needUser(req).id; return store.listDocuments(userId).map((d) => view(d, userId)); }],
     ['POST', /^\/api\/documents$/, async (req, res) => {
