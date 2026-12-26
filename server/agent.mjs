@@ -2,7 +2,7 @@
 // ведёт ветки комментариев и сохраняет версии. Все записи агента — отслеживаемые изменения.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { SuperDocClient } from '@superdoc-dev/sdk';
@@ -69,7 +69,17 @@ export class AgentBridge {
         try {
           execFileSync('codesign', ['--verify', bin], { stdio: 'pipe' });
         } catch {
-          execFileSync('codesign', ['--force', '--sign', '-', bin], { stdio: 'pipe' });
+          // Несколько процессов могут впервые открыть документы одновременно.
+          // Подписываем отдельную копию и атомарно заменяем исходный файл после проверки.
+          const staged = bin + '.' + randomUUID();
+          copyFileSync(bin, staged, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+          try {
+            execFileSync('codesign', ['--force', '--sign', '-', staged], { stdio: 'pipe' });
+            execFileSync('codesign', ['--verify', staged], { stdio: 'pipe' });
+            renameSync(staged, bin);
+          } finally {
+            rmSync(staged, {force:true});
+          }
           this.log('подпись бинарника движка документов восстановлена (ad-hoc)');
         }
       }
