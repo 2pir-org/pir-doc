@@ -148,3 +148,20 @@ test('release · владелец видит ключ один раз и вхо�
   assert.equal(result.user.id, data.user.id);
   assert.ok(!JSON.stringify(result).includes(data.loginKey));
 });
+
+test('снимок πR Doc 0.1.1 воспроизводится без прежнего пути и номера приложения', t => {
+  const snapshot = fileURLToPath(new URL('../../releases/embedded-v0.1.1/', import.meta.url));
+  const tool = fileURLToPath(new URL('../../scripts/embedded-release.py', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'pir-doc-embedded-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const pin = join(dir, 'pir-doc.json');
+  writeFileSync(pin, JSON.stringify({
+    version: '0.1.1', sha256: 'aaacab0bf31eb2364836b4c5df1dc758f65aacae30a909bdaec5e5d2d3db89ab',
+    url: 'https://github.com/2pir-org/pir-doc/releases/download/embedded-v0.1.1/pir-doc-0.1.1.tar.gz',
+  }));
+  const r = spawnSync('python3', ['-IB', tool, snapshot, '--audit', '--previous-json', pin], {encoding: 'utf8'});
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).action, 'audit');
+  assert.match(readFileSync(join(snapshot, 'SHA256SUMS'), 'utf8'), /vendor\/pir-doc\/server\/index.mjs/);
+  assert.ok(!existsSync(join(snapshot, 'vendor/svod')));
+});
