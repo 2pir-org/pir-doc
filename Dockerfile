@@ -5,10 +5,9 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY vite.config.mjs ./
-COPY server/changes.mjs ./server/
-COPY web ./web
-RUN npx vite build
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN npm run build
 
 FROM node:24-bookworm-slim
 WORKDIR /app

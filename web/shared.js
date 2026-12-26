@@ -1,51 +1,29 @@
 // Общие для страниц: запросы к API, названия ролей, мелкое форматирование.
 
-// Базовый путь программы: страница живёт под ним (портал DSH), запросы идут туда же.
+// Базовый путь программы: страница живёт под ним (портал), запросы идут туда же.
 // Путь берётся из адреса страницы — поэтому программа работает и под префиксом, и без него.
 export const BASE = (() => {
   const base = new URL('.', location.href).pathname;
   return base.endsWith('/') ? base : base + '/';
 })();
 
-// Рамка портала и сама программа на одном origin. Для самостоятельного
-// запуска остаются локальные токены из style.css.
-function inheritDshTheme() {
-  let frame;
-  try { frame = window.frameElement; } catch { return; }
-  if (!frame) return;
-  const host = frame.ownerDocument;
-  const hostWindow = host.defaultView;
-  const systemTheme = hostWindow.matchMedia('(prefers-color-scheme: dark)');
-  const tokens = [
-    '--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2', '--dsw-alias-border-l3',
-    '--dsw-alias-interactive-bg-hover', '--dsw-alias-state-business-tertiary',
-    '--dsw-alias-label-primary', '--dsw-alias-label-secondary', '--dsw-alias-label-primary-bluish',
-    '--dsw-alias-button-primary-fill', '--dsw-alias-label-primary-foreground',
-    '--dsw-focus-ring-color', '--dsw-static-red-500',
-  ];
+// Только известные цвета, без чтения DOM, cookies и стилей родительской страницы.
+if (window.parent !== window) {
   const root = document.documentElement;
-  const update = () => {
-    const theme = hostWindow.getComputedStyle(frame);
-    if (!theme.getPropertyValue(tokens[0]).trim()) return;
-    root.dataset.embedded = '';
-    for (const token of tokens) root.style.setProperty(token, theme.getPropertyValue(token).trim());
-    root.style.setProperty('--host-font', theme.fontFamily);
-    root.style.colorScheme = theme.colorScheme === 'normal' ? 'light dark' : theme.colorScheme;
-  };
-  const observer = new MutationObserver(update);
-  for (const node of [host.documentElement, host.body]) {
-    observer.observe(node, {attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style']});
-  }
-  systemTheme.addEventListener('change', update);
-  window.addEventListener('pagehide', event => {
-    if (event.persisted) return;
-    observer.disconnect();
-    systemTheme.removeEventListener('change', update);
+  root.dataset.framed = '';
+  window.addEventListener('message', event => {
+    if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'pir-doc:theme') return;
+    for (const name of ['bg', 'card', 'line', 'text', 'muted', 'accent', 'accent-soft', 'hover', 'danger', 'focus']) {
+      const color = event.data.colors?.[name];
+      const key = '--pir-doc-' + name;
+      if (typeof color === 'string' && CSS.supports('color', color)) root.style.setProperty(key, color);
+      else root.style.removeProperty(key);
+    }
+    const {font, scheme} = event.data;
+    if (typeof font === 'string' && CSS.supports('font-family', font)) root.style.setProperty('--host-font', font);
+    root.style.colorScheme = ['light','dark'].includes(scheme) ? scheme : 'light dark';
   });
-  update();
 }
-
-inheritDshTheme();
 
 /**
  * Адрес внутри программы: путь от корня программы.

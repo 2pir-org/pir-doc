@@ -68,7 +68,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const app = await createApp();
   const port = await app.listen();
   console.log(`πR Doc запущен: порт ${port}, данные в ${app.config.dataDir}; интерфейс — http://localhost:${port}/`);
-  // строка готовности: портал DSH читает её и знает адрес программы
+  // строка готовности: портал читает её и знает адрес программы
   const marker = process.env.PIR_DOC_DATA == null && process.env.SVOD_DATA != null ? 'SVOD_READY ' : 'PIR_DOC_READY ';
   console.log(marker + JSON.stringify({
     host: app.config.host,

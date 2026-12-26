@@ -42,13 +42,13 @@ function bindZoom(superdoc) {
   return ({zoom, mode}) => show(zoom, mode);
 }
 
-const embedded = window.parent !== window;
+const framed = window.parent !== window;
 const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 // Обсуждение доступно только внутри оболочки, умеющей открыть чат рядом с документом.
 window.addEventListener('message', event => {
-  if (!embedded || event.origin !== location.origin || event.source !== window.parent) return;
-  if (event.data?.type !== 'paralegal:discussion-ready') return;
+  if (!framed || event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.data?.type !== 'pir-doc:discussion-ready') return;
   if (!document.body.hasAttribute('data-viewer')) $('discuss').hidden = $('preview-discuss').hidden = false;
 });
 
@@ -61,7 +61,7 @@ function discussSelection(superdoc, status, version = null) {
     status.textContent = text ? 'Для цитаты выделите до 2 000 символов.' : 'Сначала выделите текст для обсуждения.';
     return;
   }
-  window.parent.postMessage({type: 'paralegal:discuss-selection', id, version, text, title: $('title').textContent}, location.origin);
+  window.parent.postMessage({type: 'pir-doc:discuss-selection', id, version, text, title: $('title').textContent}, location.origin);
 }
 
 for (const name of ['discuss', 'preview-discuss']) {
@@ -70,7 +70,7 @@ for (const name of ['discuss', 'preview-discuss']) {
 
 function shareDocument(blob, name, version = null) {
   const file = new File([blob], name.replace(/[\\/\r\n]/gu, '_') + '.docx', {type: docxType});
-  window.parent.postMessage({type: 'paralegal:share-docx', file, version}, location.origin);
+  window.parent.postMessage({type: 'pir-doc:share-docx', file, version}, location.origin);
 }
 
 function bindVersionPreview() {
@@ -78,7 +78,7 @@ function bindVersionPreview() {
   const status = $('preview-status');
   const content = $('preview-content');
   const share = $('preview-share');
-  share.hidden = !embedded;
+  share.hidden = !framed;
   let request;
   let preview;
   function cleanup() {
@@ -707,7 +707,7 @@ async function main() {
   };
   $('download').onclick = () => download(false);
   const share = $('share-document');
-  share.hidden = !embedded || !canDownload;
+  share.hidden = !framed || !canDownload;
   share.onclick = async () => {
     if (!canDownload) return;
     share.disabled = true;

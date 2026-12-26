@@ -19,6 +19,8 @@ test('πR Doc под базовым путём: маршруты, рамка, в
       PIR_DOC_PORT: String(port),
       PIR_DOC_HOST: '127.0.0.1',
       PIR_DOC_BASE_PATH: BASE,
+      PIR_DOC_SSO_SECRET: 'test-portal-secret',
+      PIR_DOC_ISSUE_LOGIN_KEYS: '0',
       PIR_DOC_FRAME_ANCESTORS: "'self'",
     },
     log: () => {},
@@ -42,7 +44,10 @@ test('πR Doc под базовым путём: маршруты, рамка, в
 
   await t.test('маршруты отвечают и с префиксом, и без него', async () => {
     assert.equal((await call('/api/health')).status, 200, 'путь без префикса — его уже снял портал DSH');
-    assert.equal((await call(BASE + '/api/health')).status, 200, 'путь с префиксом');
+    const health = await call(BASE + '/api/health');
+    assert.equal(health.status, 200, 'путь с префиксом');
+    assert.deepEqual(health.data.portal, {basePath:BASE, sso:true, sameOrigin:true});
+    assert.ok(!JSON.stringify(health.data).includes(app.config.assertionSecret));
   });
 
   await t.test('страница отдаётся с рамкой, разрешённой порталом', async () => {
@@ -51,8 +56,13 @@ test('πR Doc под базовым путём: маршруты, рамка, в
     assert.match(page.headers.get('content-security-policy') ?? '', /frame-ancestors 'self'/);
   });
 
+  await t.test('портал не может подменять утверждения ключом сессий', async () => {
+    const bad = signAssertion(app.config.secret, {sub: 'test', exp: Date.now() + 60000});
+    assert.equal((await call('/api/session/assert', {method:'POST', body:{assertion:bad}})).status, 401);
+  });
+
   await t.test('вход по подписанному утверждению заводит сотрудника', async () => {
-    const secret = app.config.secret;
+    const secret = app.config.assertionSecret;
     const assertion = signAssertion(secret, {
       sub: 'sso:ivanov',
       name: 'Иванов И.',
@@ -75,7 +85,7 @@ test('πR Doc под базовым путём: маршруты, рамка, в
     const cookie = (await call('/api/session/assert', {
       method: 'POST',
       body: {
-        assertion: signAssertion(app.config.secret, { sub: 'sso:ivanov', name: 'Иванов И.', exp: Date.now() + 60_000 }),
+        assertion: signAssertion(app.config.assertionSecret, { sub: 'sso:ivanov', name: 'Иванов И.', exp: Date.now() + 60_000 }),
       },
     })).headers.get('set-cookie').split(';')[0];
     const form = new FormData();
@@ -91,6 +101,10 @@ test('πR Doc под базовым путём: маршруты, рамка, в
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ role: 'suggester' }),
     })).json();
+    const guest = await call('/api/invites/redeem', {method:'POST', body:{token: invite.token, name: 'Гость'}});
+    assert.equal(guest.status, 200);
+    assert.ok(!Object.hasOwn(guest.data, 'loginKey'));
+    assert.ok(guest.headers.get('set-cookie')?.includes('HttpOnly'));
     assert.match(invite.url, new RegExp('^http://127\\.0\\.0\\.1:' + port + BASE + '/\\?invite='));
   });
 });

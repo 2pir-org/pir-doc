@@ -21,7 +21,7 @@ if (!CHROME) { console.error('не найден Chromium: задайте PIR_DOC
 const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-e2e-'));
 const port = 20000 + Math.floor(Math.random() * 20000);
 const base = `http://127.0.0.1:${port}`;
-const app = await createApp({ env: { PIR_DOC_DATA: dataDir, PIR_DOC_PORT: String(port), PIR_DOC_HOST: '127.0.0.1' }, log: () => {} });
+const app = await createApp({ env: { PIR_DOC_DATA: dataDir, PIR_DOC_PORT: String(port), PIR_DOC_FRAME_ANCESTORS: "'self'", PIR_DOC_HOST: '127.0.0.1' }, log: () => {} });
 await app.listen();
 const { store, auth } = app;
 const results = [];
@@ -157,20 +157,29 @@ try {
     tempDocx: resolve('test/fixtures/contract.docx'), reviewKey: 'a'.repeat(64)});
   await app.agent.seed(review);
   const report = await openPage(anna, '/');
-  await report.page.route('**/paralegal-plugins/contracts/api/reports/run-test', route => route.fulfill({json: {
-    reviewKey: review.reviewKey, input: {sha256: review.source.sha256},
-    ruleSection: {items: [{id: 'term', location: {clause: '2.1'},
+  const host = report.page;
+  await host.evaluate(({id, hash}) => {
+    window.findings = {test: {id: 'term', location: {clause: '2.1'},
       quote: 'Поставщик обязуется поставить товар в течение 10 (десяти) рабочих дней с даты получения предварительной оплаты.',
-      suggestion: 'Поставщик обязуется поставить товар в течение 30 (тридцать) календарных дней с даты получения предварительной оплаты.'}]},
-  }}));
-  await report.page.evaluate(documentId => sessionStorage.setItem('paralegal-document-review:test', JSON.stringify({
-    runId: 'run-test', findingId: 'term', documentId, expiresAt: Date.now() + 60_000,
-  })), review.id);
+      suggestion: 'Поставщик обязуется поставить товар в течение 30 (тридцать) календарных дней с даты получения предварительной оплаты.'}};
+    const frame = document.createElement('iframe');
+    frame.name = 'editor';
+    frame.style.cssText = 'width:100%;height:100vh;border:0';
+    addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== location.origin || event.data?.id !== id) return;
+      const {type, reviewId} = event.data;
+      if (type === 'pir-doc:review') event.ports[0].postMessage({result: {
+        runId: 'run-' + reviewId, sourceSha: hash, finding: window.findings[reviewId],
+      }});
+    });
+    document.body.replaceChildren(frame);
+  }, {id: review.id, hash: review.source.sha256});
+  report.page = host.frame({name:'editor'});
   await report.page.goto(base + '/doc.html?id=' + review.id + '&review=test');
   await waitReady(report.page);
   // Сервер получает правку по каналу комнаты, но HTTP со связью недоступен.
   let interrupted = 0;
-  await report.page.route('**/api/documents/*/review-links', route => {
+  await host.route('**/api/documents/*/review-links', route => {
     const req = route.request();
     if (req.method() === 'POST' && req.postDataJSON().status === 'pending') {
       interrupted++;
@@ -184,7 +193,7 @@ try {
     (await docApi(report.page, 'trackChanges.list', {})).total === 1, 'правка из заключения'),
     await report.page.locator('#contract-review-status').innerText());
   check('передача связи действительно прервана', interrupted > 0);
-  await report.page.reload();
+  await report.page.goto(report.page.url());
   await waitReady(report.page);
   check('связь переживает закрытие вкладки без повторной вставки', await until(async () =>
     await report.page.isVisible('#contract-review-accept') && store.getDocument(review.id).reviewLinks.length === 1 &&
@@ -194,7 +203,7 @@ try {
     (await docApi(report.page, 'trackChanges.list', {})).total === 0 &&
     store.getDocument(review.id).reviewLinks?.[0]?.status === 'accepted', 'принятие из заключения'));
   // Без сбоя, сразу два смежных пункта в той же комнате.
-  await report.page.unroute('**/api/documents/*/review-links');
+  await host.unroute('**/api/documents/*/review-links');
   const quote = await report.page.evaluate(() => {
     const paragraphs = [];
     window.__superdoc.activeEditor.state.doc.descendants(node => {
@@ -203,13 +212,9 @@ try {
     return paragraphs.join('\n');
   });
   const suggestion2 = quote.replace('30 (тридцать)', '40 (сорок)').replace('Датой поставки', 'Днём поставки');
-  await report.page.route('**/paralegal-plugins/contracts/api/reports/run-second', route => route.fulfill({json: {
-    reviewKey: review.reviewKey, input: {sha256: review.source.sha256},
-    ruleSection: {items: [{id: 'pair', quote, suggestion: suggestion2}]},
-  }}));
-  await report.page.evaluate(documentId => sessionStorage.setItem('paralegal-document-review:second', JSON.stringify({
-    runId: 'run-second', findingId: 'pair', documentId, expiresAt: Date.now() + 120000,
-  })), review.id);
+  await host.evaluate(({quote,suggestion}) => {
+    window.findings.second = {id: 'pair', quote, suggestion};
+  }, {quote, suggestion: suggestion2});
   await report.page.goto(base + '/doc.html?id=' + review.id + '&review=second');
   await waitReady(report.page);
   await report.page.click('#contract-review-apply', {timeout: 10000});

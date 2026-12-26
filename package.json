@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node server/index.mjs",
-    "build": "vite build",
+    "build": "vite build && python3 -B scripts/release.py --build",
     "cli": "node server/cli.mjs",
     "test": "node --test test/unit/*.test.mjs",
     "test:integration": "node --test --test-force-exit --test-concurrency=1 test/integration/*.test.mjs",
@@ -25,7 +25,8 @@
     "superdoc": "1.47.6",
     "ws": "8.23.1",
     "y-prosemirror": "1.3.7",
-    "yjs": "13.6.33"
+    "yjs": "13.6.33",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "playwright-core": "1.65.2",

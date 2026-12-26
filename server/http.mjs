@@ -37,7 +37,7 @@ export function createHttpHandler(ctx) {
   const pendingImports = new Map();
   const names = () => new Map(Object.values(store.users.data).map((u) => [u.id, u.name]));
   const secure = (req) => (req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https' || Boolean(req.socket.encrypted);
-  // публичный адрес программы: снаружи она живёт под базовым путём (портал DSH)
+  // публичный адрес программы: снаружи она живёт под базовым путём (портал)
   const base = (req) => (config.publicUrl || `${secure(req) ? 'https' : 'http'}://${req.headers.host}`).replace(/\/+$/, '') + config.basePath;
   const currentUser = (req) => {
     const bearer = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '');
@@ -90,7 +90,9 @@ export function createHttpHandler(ctx) {
 
   const routes = [
     // bootstrap: пользователей ещё нет — первый зашедший создаёт свою учётную запись сам
-    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'pir-doc', version, bootstrap: !Object.keys(store.users.data).some((id) => id !== AGENT_ID) })],
+    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'pir-doc', version,
+      portal: {basePath: config.basePath, sso: config.assertionSecret !== config.secret, sameOrigin: config.frameAncestors === "'self'"},
+      bootstrap: !Object.keys(store.users.data).some((id) => id !== AGENT_ID) })],
     ['GET', /^\/api\/users\/me$/, (req) => store.publicUser(needUser(req)) ?? {}],
     ['POST', /^\/api\/users$/, async (req, res) => {
       jsonMutation(req);
@@ -100,13 +102,13 @@ export function createHttpHandler(ctx) {
       if (Object.keys(store.users.data).some((id) => id !== AGENT_ID)) throw new HttpError(403, 'регистрация закрыта: войдите по приглашению');
       const { user, token: loginKey } = store.createUser({ name: name.trim().slice(0, 100), email: String(email).slice(0, 200) });
       res.setHeader('set-cookie', sessionCookie(auth.issueSession(user.id), secure(req)));
-      return { user: store.publicUser(user), loginKey };
+      return { user: store.publicUser(user), ...(config.issueLoginKeys && {loginKey}) };
     }],
-    // вход по подписанному утверждению доверенной системы (портал DSH): пользователь заводится по ключу идентичности
+    // вход по подписанному утверждению доверенной системы (портал): пользователь заводится по ключу идентичности
     ['POST', /^\/api\/session\/assert$/, async (req, res) => {
       jsonMutation(req);
       const { assertion } = await readJson(req);
-      const claims = verifyAssertion(config.secret, assertion);
+      const claims = verifyAssertion(config.assertionSecret, assertion);
       if (!claims) throw new HttpError(401, 'утверждение не принято');
       const user = store.upsertExternalUser({ externalId: claims.sub, name: claims.name || claims.sub, email: claims.email });
       const token = auth.issueSession(user.id);
@@ -324,7 +326,7 @@ export function createHttpHandler(ctx) {
       const { user, token: loginKey } = store.createUser({ name: name.trim().slice(0, 100) });
       store.setMember(document, user.id, invite.role);
       res.setHeader('set-cookie', sessionCookie(auth.issueSession(user.id), secure(req)));
-      return { user: store.publicUser(user), loginKey, document: view(document, user.id) };
+      return { user: store.publicUser(user), ...(config.issueLoginKeys && {loginKey}), document: view(document, user.id) };
     }],
     ['POST', /^\/api\/documents\/([^/]+)\/agent$/, async (req, res, params) => {
       jsonMutation(req);

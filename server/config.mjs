@@ -34,7 +34,7 @@ export function resolveDataDir(env = process.env) {
 
 /**
  * Снять базовый путь из пути запроса, если он там есть.
- * Путь без базового пути принимается как есть: портал DSH префикс уже снял.
+ * Путь без базового пути принимается как есть: портал префикс уже снял.
  * @param {string} pathname - путь запроса.
  * @param {string} basePath - базовый путь программы.
  * @returns {string} путь внутри программы.
@@ -67,21 +67,29 @@ export function loadConfig(env = process.env) {
   if (!env.PIR_DOC_AGENT_TOKEN && !readSecret(agentTokenFile)) writeSecret(agentTokenFile, `pir_doc_agent_${randomBytes(24).toString('base64url')}`);
   const agentToken = env.PIR_DOC_AGENT_TOKEN || readSecret(agentTokenFile);
 
+  if (env.PIR_DOC_SSO_SECRET != null && (!env.PIR_DOC_SSO_SECRET.trim() ||
+      [secret, agentToken].includes(env.PIR_DOC_SSO_SECRET))) {
+    throw new Error('Для входа через портал нужен отдельный секрет.');
+  }
+
   return {
     dataDir,
     filesDir,
     roomsDir,
-    // слушаем только свою машину: программа внутри контура, наружу выходит порт DSH
+    // слушаем только свою машину: программа внутри контура, наружу выходит портал
     host: env.PIR_DOC_HOST ?? '127.0.0.1',
     // 0 — свободный порт выбирает система; фактический порт сервер сообщает при старте
     port: Number(env.PIR_DOC_PORT ?? 8080),
-    // базовый путь: под ним программу видно снаружи (портал DSH, ссылка-приглашение, адрес комнаты)
+    // базовый путь: под ним программу видно снаружи (портал, ссылка-приглашение, адрес комнаты)
     basePath: normalizeBasePath(env.PIR_DOC_BASE_PATH ?? ''),
     // кому программу разрешено встраивать в рамку: по умолчанию — никому
     frameAncestors: String(env.PIR_DOC_FRAME_ANCESTORS ?? "'none'").trim() || "'none'",
     publicUrl: (env.PIR_DOC_PUBLIC_URL ?? '').replace(/\/+$/, ''),
     secret,
+    assertionSecret: env.PIR_DOC_SSO_SECRET || secret,
     agentToken,
+    // Внешний портал может выдавать сеанс без выдачи постоянного ключа в браузер.
+    issueLoginKeys: (env.PIR_DOC_ISSUE_LOGIN_KEYS ?? '1') === '1',
     agentName: env.PIR_DOC_AGENT_NAME ?? 'Агент',
     webDist: resolve(env.PIR_DOC_WEB_DIST ?? 'web/dist'),
     collabPath: '/collab',

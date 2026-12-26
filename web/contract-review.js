@@ -1,51 +1,30 @@
 import {proposeChange, matchParagraphs, prepareParagraphs} from '../server/changes.mjs';
 
-// Ссылка из заключения живёт в текущей вкладке. Текст замечания читается
-// тем же защищённым маршрутом, которым пользуется экран проверки.
-const contractsApi = '/paralegal-plugins/contracts/api/reports/';
-const docRef = id => 'paralegal-document-report:' + id;
-
-function isSource(report, document, runId) {
-  const sha = report.input?.sha256;
-  return Boolean(sha && report.reviewKey && report.reviewKey === document.reviewKey &&
-    (sha === document.source?.sha256 || document.reviewSnapshots?.some(item => item.runId === runId && item.sha256 === sha)));
+// Публичные сообщения портала. Ответ приходит только через выделенный порт запроса.
+function requestHost(type, data, timeout) {
+  const {port1, port2} = new MessageChannel();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Портал не ответил на запрос проверки.')), timeout);
+    port1.onmessage = ({data: reply}) => {
+      clearTimeout(timer);
+      if (reply?.error) reject(new Error(String(reply.error)));
+      else resolve(reply?.result ?? null);
+    };
+    window.parent.postMessage({type, ...data}, location.origin, [port2]);
+  }).finally(() => port1.close());
 }
 
-async function loadReport(ref) {
-  const query = ref.workspace ? '?workspace=' + encodeURIComponent(ref.workspace) : '';
-  const response = await fetch(contractsApi + encodeURIComponent(ref.runId) + query);
-  return response.ok ? response.json() : null;
-}
-
-async function restoreReport(document) {
-  if (!document.reviewRunId && !document.reviewSnapshots?.length) return null;
-  const response = await fetch('/paralegal-plugins/contracts/api/state');
-  if (!response.ok) return null;
-  const {workspace} = await response.json();
-  const runIds = [...new Set([...(document.reviewSnapshots ?? []).slice(-3).reverse().map(item => item.runId), document.reviewRunId].filter(Boolean))];
-  for (const runId of runIds) {
-    for (const root of workspace?.roots ?? []) {
-      const ref = {runId, workspace: root, documentId: document.id, expiresAt: Date.now() + 60 * 60 * 1000};
-      const report = await loadReport(ref);
-      if (report && isSource(report, document, runId)) return {ref, finding: null, sourceSha: report.input.sha256};
-    }
-  }
-  return null;
-}
-
-export async function readContractReview(reviewId, document) {
-  const key = reviewId ? 'paralegal-document-review:' + reviewId : docRef(document.id);
-  const ref = JSON.parse(sessionStorage.getItem(key) || 'null');
-  if (!reviewId && (!ref || ref.expiresAt < Date.now())) return restoreReport(document);
-  if (!ref || ref.expiresAt < Date.now() || ref.documentId !== document.id) throw new Error('Откройте замечание из заключения ещё раз.');
-  const report = await loadReport(ref);
-  if (!report) throw new Error('Заключение недоступно.');
-  const finding = reviewId ? report.ruleSection?.items?.find(item => item.id === ref.findingId) : null;
-  if ((reviewId && !finding) || !isSource(report, document, ref.runId)) {
+export async function readContractReview(reviewId, doc) {
+  if (window.parent === window) return null;
+  const result = await requestHost('pir-doc:review', {id: doc.id, reviewId}, 30_000);
+  if (!reviewId && !result) return null;
+  const {runId, finding, sourceSha} = result ?? {};
+  const matches = sourceSha && (sourceSha === doc.source?.sha256 ||
+    doc.reviewSnapshots?.some(item => item.runId === runId && item.sha256 === sourceSha));
+  if (!matches || !runId || (reviewId && !finding?.id)) {
     throw new Error('Замечание не относится к этой версии договора.');
   }
-  sessionStorage.setItem(docRef(document.id), JSON.stringify({...ref, findingId: null}));
-  return {ref, finding, sourceSha: report.input.sha256};
+  return {ref: {runId, findingId: finding?.id}, finding, sourceSha};
 }
 
 const normalize = text => String(text ?? '').replace(/\s+/gu, ' ').trim();
@@ -410,7 +389,6 @@ export function mountContractReview({superdoc, context, links, mode, switchMode,
 
 export function bindContractRecheck({superdoc, documentId, context, button, resultLink, show, api}) {
   const {ref} = context;
-  const query = ref.workspace ? '?workspace=' + encodeURIComponent(ref.workspace) : '';
   let result;
   button.hidden = false;
   button.onclick = async () => {
@@ -430,25 +408,16 @@ export function bindContractRecheck({superdoc, documentId, context, button, resu
         }
         if (snapshot.size > 38 * 1024 * 1024) throw new Error('Для проверки нужен DOCX размером до 38 МБ.');
         show('Проверяем текущую версию по тем же правилам…');
-        const data = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result.split(',')[1]);
-          reader.onerror = () => reject(new Error('Не удалось прочитать снимок договора.'));
-          reader.readAsDataURL(snapshot);
-        });
-        const response = await fetch(contractsApi + encodeURIComponent(ref.runId) + '/recheck' + query, {
-          method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({document_base64: data}),
-        });
-        const payload = await response.json();
-        if (!response.ok || !payload.runId) throw new Error(payload.error || 'Не удалось проверить договор.');
-        result = {runId: payload.runId, sha256: payload.inputSha256};
+        const payload = await requestHost('pir-doc:recheck', {id: documentId, runId: ref.runId, file: snapshot}, 180_000);
+        if (!payload?.runId || !payload?.sha256) throw new Error('Не удалось проверить договор.');
+        result = {runId: payload.runId, sha256: payload.sha256};
       }
       await api('/api/documents/' + documentId + '/review-snapshots', {method: 'POST', body: result});
       const reportId = result.runId;
       result = null;
       resultLink.hidden = false;
       resultLink.onclick = () => window.parent.postMessage({
-        type: 'paralegal:open-contract-report', runId: reportId, workspace: ref.workspace,
+        type: 'pir-doc:open-report', id: documentId, runId: reportId,
       }, location.origin);
       show('Повторная проверка завершена.');
     } catch (error) { show(error.message); }

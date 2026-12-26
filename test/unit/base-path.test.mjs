@@ -87,3 +87,13 @@ test('старое окружение и сессия сохраняются, п
   assert.deepEqual(cleared.map(s => s.split('=')[0]), ['pir_doc_session', 'svod_session']);
   assert.ok(cleared.every(s => s.includes('Max-Age=0') && s.includes('Secure')));
 });
+
+test('ключ портала отделён от ключей сессии и агента', (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'pir-doc-unit-'));
+  t.after(() => rmSync(dataDir, {recursive:true, force:true}));
+  const env = {PIR_DOC_DATA:dataDir};
+  const {secret, agentToken} = loadConfig(env);
+  for (const key of [secret, agentToken, ' ']) {
+    assert.throws(() => loadConfig({...env,PIR_DOC_SSO_SECRET:key}), /отдельный секрет/);
+  }
+});

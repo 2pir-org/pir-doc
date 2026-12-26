@@ -78,7 +78,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     // Вносим проверенную правку и пояснение в комнату одним обновлением.
     // Пока движок открывает копию, другой участник мог изменить оригинал.
     async changeAsAgent(id, prepare) {
-      // При загрузке из Paralegal агент сам владеет документом.
+      // При загрузке через агента агент сам владеет документом.
       const allowed = () => store.hasRole(store.roleIn(store.getDocument(id), AGENT_ID), 'suggester');
       if (!allowed()) throw new Error('Агент не допущен к документу.');
       const connection = await hocuspocus.openDirectConnection(id);
