@@ -1,5 +1,7 @@
 // Мост к движку документов SuperDoc (SDK, AGPL): агент читает документ комнаты, предлагает правки,
 // ведёт ветки комментариев и сохраняет версии. Все записи агента — отслеживаемые изменения.
+import { writeFileSync } from 'node:fs';
+import { exportComments } from './export.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, constants } from 'node:fs';
@@ -86,10 +88,12 @@ export class AgentBridge {
     }
   }
 
-  client() {
+  client(documentId) {
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
-        const client = this.createClient(this.auth.issueAgentTicket(), {
+        const ticket = this.actor ? this.auth.issueCollabToken(documentId, this.actor.id, 120000, this.actor.profile)
+          : this.auth.issueAgentTicket();
+        const client = this.createClient(ticket, this.actor ?? {
           name: this.config.agentName, email: 'agent@pir-doc.local',
         });
         await client.connect();
@@ -121,7 +125,7 @@ export class AgentBridge {
   async open(documentId, { seed = null } = {}) {
     const cached = this.opened.get(documentId);
     if (cached) return cached;
-    const client = await this.client();
+    const client = await this.client(documentId);
     const collaboration = this.collaboration(documentId);
     const doc = await client.open(seed ? { doc: seed, collaboration } : { collaboration });
     this.opened.set(documentId, doc);
@@ -166,20 +170,28 @@ export class AgentBridge {
   // текущее состояние комнаты как DOCX-файл (с правками и комментариями)
   async snapshot(documentId, dir, editor) {
     const out = join(dir, `${randomUUID()}.docx`);
+    const save = async doc => {
+      try {
+        await doc.save({out});
+        writeFileSync(out, exportComments(readFileSync(out)));
+        return out;
+      } catch (error) {
+        rmSync(out, {force:true});
+        throw error;
+      }
+    };
     if (!editor) {
       const doc = await this.open(documentId);
-      await doc.save({ out });
-      return out;
+      return await save(doc);
     }
 
     // Версию сохраняет допущенный редактор. Билет ограничен одним документом и не даёт прав агенту.
-    const token = this.auth.issueCollabToken(documentId, editor.id, 120_000);
+    const token = this.auth.issueCollabToken(documentId, editor.id, 120_000, editor.profile);
     const client = this.createClient(token, editor);
     try {
       await client.connect();
       const doc = await client.open({ collaboration: this.collaboration(documentId) });
-      await doc.save({ out });
-      return out;
+      return await save(doc);
     } finally {
       await client.dispose().catch(() => {});
     }
@@ -335,7 +347,7 @@ export class AgentBridge {
           if (changeIds.length > 1) ydoc.getMap('change-groups').set(changeIds[0], changeIds);
           return {blockId: blocks[0].target.start.blockId, changeId: changeIds[0], changeIds, commentId};
         } finally { editor.destroy(); }
-      });
+      }, this.actor);
     } catch (error) {
       if (error instanceof AgentError) throw error;
       throw new AgentError(error.message);

@@ -1,6 +1,6 @@
 // HTTP-интерфейс программы: страницы, API документов, приглашения, версии. Комнаты и MCP — на том же порту.
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, normalize } from 'node:path';
 import { AGENT_ID, ROLES, summarize } from './store.mjs';
@@ -41,7 +41,7 @@ export function createHttpHandler(ctx) {
   const base = (req) => (config.publicUrl || `${secure(req) ? 'https' : 'http'}://${req.headers.host}`).replace(/\/+$/, '') + config.basePath;
   const currentUser = (req) => {
     const bearer = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '');
-    return bearer ? store.userByToken(bearer[1]) : auth.parseSession(readSessionCookie(req.headers.cookie));
+    return bearer ? auth.userByToken(bearer[1]) : auth.parseSession(readSessionCookie(req.headers.cookie));
   };
   const needUser = (req) => currentUser(req) ?? (() => { throw new HttpError(401, 'нужен вход'); })();
   const needDocument = (req, id, minRole) => {
@@ -53,7 +53,7 @@ export function createHttpHandler(ctx) {
     if (minRole && !store.hasRole(role, minRole)) throw new HttpError(403, 'недостаточно прав');
     return { document, role, userId };
   };
-  const view = (document, userId) => ({ ...summarize(document, names(), userId), seeded: document.seeded, source: document.source,
+  const view = (document, userId) => ({ ...summarize(document, names(), userId), myAgentId:store.agentFor(userId), seeded: document.seeded, source: document.source,
     versions: document.versions, ...(document.reviewKey ? {reviewKey: document.reviewKey,
       reviewRunId: document.reviewRunId ?? null,
       reviewSnapshots: document.reviewSnapshots ?? []} : {}) });
@@ -104,14 +104,28 @@ export function createHttpHandler(ctx) {
       res.setHeader('set-cookie', sessionCookie(auth.issueSession(user.id), secure(req)));
       return { user: store.publicUser(user), ...(config.issueLoginKeys && {loginKey}) };
     }],
+    // Только оператор доверенного портала может создать или погасить профиль.
+    ['POST', /^\/api\/portal\/profiles$/, async (req) => {
+      jsonMutation(req);
+      if (config.assertionSecret === config.secret || needUser(req).id !== AGENT_ID)
+        throw new HttpError(403, 'требуется доверенный портал');
+      const claims = verifyAssertion(config.assertionSecret, (await readJson(req)).assertion);
+      if (!claims) throw new HttpError(401, 'утверждение не принято');
+      return auth.issueProfile(claims);
+    }],
+    ['DELETE', /^\/api\/portal\/profiles\/([a-f0-9-]+)$/, (req, res, params) => {
+      if (needUser(req).id !== AGENT_ID) throw new HttpError(403, 'требуется доверенный портал');
+      auth.revokeProfile(params[0]);
+      send(res, 204, '');
+    }],
     // вход по подписанному утверждению доверенной системы (портал): пользователь заводится по ключу идентичности
     ['POST', /^\/api\/session\/assert$/, async (req, res) => {
       jsonMutation(req);
-      const { assertion } = await readJson(req);
-      const claims = verifyAssertion(config.assertionSecret, assertion);
+      const { assertion, profile } = await readJson(req);
+      const claims = auth.portalIdentity(assertion, profile);
       if (!claims) throw new HttpError(401, 'утверждение не принято');
       const user = store.upsertExternalUser({ externalId: claims.sub, name: claims.name || claims.sub, email: claims.email });
-      const token = auth.issueSession(user.id);
+      const token = auth.issueSession(user.id, profile);
       res.setHeader('set-cookie', sessionCookie(token, secure(req)));
       return { user: store.publicUser(user), token };
     }],
@@ -273,7 +287,7 @@ export function createHttpHandler(ctx) {
     ['GET', /^\/api\/documents\/([^/]+)\/collab-token$/, async (req, res, params) => {
       const { document, userId } = needDocument(req, params[0]);
       if (!document.seeded) await agent.seed(document);
-      return { token: auth.issueCollabToken(document.id, userId), wsUrl: `${base(req).replace(/^http/, 'ws')}${config.collabPath}` };
+      return { userId, role: store.roleIn(document, userId), token: auth.issueCollabToken(document.id, userId, 60000, needUser(req).profile), wsUrl: `${base(req).replace(/^http/, 'ws')}${config.collabPath}` };
     }],
     ['GET', /^\/api\/documents\/([^/]+)\/versions$/, (req, res, params) => needDocument(req, params[0]).document.versions],
     ['POST', /^\/api\/documents\/([^/]+)\/versions$/, async (req, res, params) => {
@@ -286,8 +300,11 @@ export function createHttpHandler(ctx) {
         }
         needDocument(req, params[0], 'editor');
       }
-      const snapshot = await agent.snapshot(document.id, config.dataDir, store.userById(userId));
-      return store.addVersion(document, { label, by: userId, path: snapshot });
+      const snapshot = await agent.snapshot(document.id, config.dataDir, needUser(req));
+      try {
+        needDocument(req, params[0], 'editor');
+        return store.addVersion(document, { label, by: userId, path: snapshot });
+      } finally { rmSync(snapshot, {force:true}); }
     }],
     ['GET', /^\/api\/documents\/([^/]+)\/versions\/(\d+)\.docx$/, (req, res, params) => {
       const { document } = needDocument(req, params[0], 'suggester');
@@ -340,8 +357,8 @@ export function createHttpHandler(ctx) {
     ['POST', /^\/api\/documents\/([^/]+)\/agent$/, async (req, res, params) => {
       jsonMutation(req);
       const { document, userId } = needDocument(req, params[0], 'editor');
-      if (!store.userById(AGENT_ID)) store.ensureAgent(config.agentName);
-      store.setMember(document, AGENT_ID, 'suggester');
+      const id = store.agentFor(userId);
+      if (!document.members[id]) store.setMember(document, id, 'suggester');
       return view(document, userId);
     }],
     ['DELETE', /^\/api\/documents\/([^/]+)\/members\/([^/]+)$/, async (req, res, params) => {
@@ -351,7 +368,8 @@ export function createHttpHandler(ctx) {
     }],
     ['DELETE', /^\/api\/documents\/([^/]+)\/agent$/, (req, res, params) => {
       const { document, userId } = needDocument(req, params[0], 'editor');
-      if (document.members[AGENT_ID]) store.removeMember(document, AGENT_ID);
+      const id = store.agentFor(userId);
+      if (document.members[id]) store.removeMember(document, id);
       return view(document, userId);
     }],
   ];

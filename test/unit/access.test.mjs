@@ -137,3 +137,44 @@ test('ранее выданное приглашение восстанавли�
   assert.equal(store.takeInvite(token).role, 'viewer');
   assert.equal(store.takeInvite(token), null);
 });
+
+test('Остановленный личный профиль переносится с историей и комнатой без переноса ключей', async t => {
+  const {execFileSync} = await import('node:child_process');
+  const {writeFileSync, readFileSync} = await import('node:fs');
+  const {store, config} = setup(t);
+  const target = setup(t).config;
+  const {user,token} = store.createUser({name:'Автор', externalId:'staff'});
+  store.ensureAgent('Агент');
+  const doc = store.createDocument({title:'Документ',ownerId:user.id,tempDocx:'test/fixtures/contract.docx'});
+  doc.seeded = true;
+  store.setMember(doc, AGENT_ID,'suggester');
+  const version = join(config.dataDir, 'snapshot.docx');
+  copyFileSync(store.sourcePath(doc.id),version);
+  store.addVersion(doc,{by:user.id,path:version});
+  writeFileSync(store.roomPath(doc.id),'проверка комнаты');
+  const transfer = id => execFileSync(process.execPath,['server/cli.mjs','profile','import',config.dataDir,id],
+    {env:{PIR_DOC_DATA:target.dataDir},stdio:'pipe'});
+  assert.throws(() => transfer('other'));
+  transfer('staff');
+  transfer('staff');
+  const current = new Store(target);
+  const newOwner = current.userByExternalId('staff');
+  assert.equal(current.userByToken(token),null);
+  assert.equal(current.listDocuments(newOwner.id).length,1);
+  assert.equal(current.roleIn(current.getDocument(doc.id),current.agentFor(newOwner.id)),'suggester');
+  assert.equal(readFileSync(current.roomPath(doc.id),'utf8'),'проверка комнаты');
+  assert.deepEqual(readFileSync(current.versionPath(doc.id,1)),readFileSync(store.versionPath(doc.id,1)));
+  writeFileSync(store.versionPath(doc.id,1),'изменённый файл');
+  assert.throws(() => transfer('staff'));
+  assert.deepEqual(readFileSync(current.versionPath(doc.id,1)),readFileSync(store.sourcePath(doc.id)));
+});
+
+test('Удаление пользователя сохраняет независимое право владельца у агента', t => {
+  const {store} = setup(t);
+  const {user} = store.createUser({name:'Автор'});
+  const agent = store.profileAgent(user);
+  const doc = store.createDocument({title:'Документ',ownerId:agent.id,tempDocx:'test/fixtures/contract.docx'});
+  store.setMember(doc,user.id,'editor');
+  store.removeMember(doc,user.id);
+  assert.deepEqual(doc.members,{[agent.id]:'owner'});
+});

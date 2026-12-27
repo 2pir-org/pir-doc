@@ -9,6 +9,7 @@ import { mountInvitations } from './invitations.js';
 import { decideTogether, bindContractRecheck, listTrackedChanges, mountContractReview, readContractReview, watchReviewLinks } from './contract-review.js';
 import { authorColor, cursorName, toolbarIcons } from './editor-appearance.js';
 import { Editor } from 'superdoc/super-editor';
+import { exportComments } from '../server/export.mjs';
 import { isDiscussion, exportAgreed } from '../server/changes.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -274,15 +275,51 @@ async function main() {
   const baseMode = doc.myRole === 'viewer' ? 'viewing' : doc.myRole === 'suggester' ? 'suggesting' : 'editing';
 
   const ydoc = new Y.Doc();
-  const { token, wsUrl } = await api(`/api/documents/${id}/collab-token`);
-  const provider = new HocuspocusProvider({ url: wsUrl, name: id, document: ydoc, token });
-  let connected = false;
+  const ticketPath = `/api/documents/${id}/collab-token`;
+  let first = await api(ticketPath);
+  const {wsUrl} = first;
+  let retry, delay = 1000, closed = false, denied = false, saving = false;
+  // Hocuspocus запрашивает билет при каждом открытии сокета. Сохраняем тот же
+  // Y.Doc с локальными правками, даже если доступ к шлюзу временно пропал.
+  const provider = new HocuspocusProvider({
+    url: wsUrl, name: id, document: ydoc, broadcast: false,
+    token: async () => {
+      const ticket = first ?? await api(ticketPath, {signal: AbortSignal.timeout(10000)});
+      first = null;
+      if (ticket.userId !== me.id || ticket.role !== doc.myRole || ticket.wsUrl !== wsUrl) {
+        denied = true;
+        throw new Error('Пользователь или права изменились.');
+      }
+      return ticket.token;
+    },
+  });
+  const ready = () => provider.isAuthenticated && provider.synced && !denied;
   function showSync() {
-    $('sync-status').textContent = !connected ? 'Нет связи с документом' :
+    $('sync-status').textContent = denied ? 'Права изменились. Откройте документ заново.' :
+      !ready() ? 'Нет связи с документом' :
       provider.hasUnsyncedChanges ? 'Отправляем изменения…' : 'Синхронизировано';
+    $('save-version').disabled = saving || !ready() || !canEdit || !window.__ready;
+    if (!ready() && $('status').textContent === 'Версия сохранена.') setStatus('');
   }
-  provider.on('status', ({status}) => { connected = status === 'connected'; showSync(); });
-  provider.on('unsyncedChanges', showSync);
+  // При ошибке получения билета библиотека сама прекращает переподключения.
+  // Повторяем обычный вход с растущей паузой, не меняя срок действия билета.
+  provider.on('authenticationFailed', () => {
+    showSync();
+    if (closed || denied || retry) return;
+    retry = setTimeout(() => {
+      retry = null;
+      if (!closed && !ready()) void provider.connect();
+    }, delay);
+    delay = Math.min(30000, 2 * delay);
+  });
+  provider.on('synced', ({state}) => {
+    if (state) { clearTimeout(retry); retry = null; delay = 1000; }
+    showSync();
+  });
+  for (const event of ['authenticated', 'status', 'close', 'unsyncedChanges']) provider.on(event, showSync);
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) { closed = true; clearTimeout(retry); provider.destroy(); }
+  });
   window.addEventListener('beforeunload', event => {
     if (provider.hasUnsyncedChanges && doc.myRole !== 'viewer') {
       event.preventDefault();
@@ -608,6 +645,7 @@ async function main() {
         });
         outlineToggle.disabled = false;
         window.__ready = true;
+        showSync();
         mode.disabled = doc.myRole === 'viewer';
         commentsToggle.disabled = false;
         changesToggle.disabled = false;
@@ -616,7 +654,7 @@ async function main() {
         $('discuss').disabled = !canDownload;
         if (!canDownload) $('discuss').hidden = true;
         $('discuss').onclick = () => discussSelection(superdoc, $('status'));
-        $('download-final').disabled = $('save-version').disabled = !canEdit;
+        $('download-final').disabled = !canEdit;
         updateReview();
         const editor = superdoc.activeEditor;
         undoManager = editor.state.plugins.map(plugin => plugin.getState(editor.state)?.undoManager).find(Boolean);
@@ -669,6 +707,10 @@ async function main() {
   });
 
   // ---- выгрузка ----
+  async function withComments(superdoc) {
+    const source = await superdoc.export({triggerDownload: false, isFinalDoc: false, commentsType: 'external'});
+    return new Blob([exportComments(new Uint8Array(await source.arrayBuffer()))], {type: docxType});
+  }
   const download = async (final) => {
     if (!canDownload || (final && !canEdit)) return;
     const action = $(final ? 'download-final' : 'download');
@@ -692,7 +734,8 @@ async function main() {
         edition = dialog.querySelector(':checked').value;
       }
       const proposed = edition === 'proposed';
-      const source = await superdoc.export({triggerDownload: false, isFinalDoc: proposed, commentsType: proposed ? 'clean' : 'external'});
+      const source = proposed ? await superdoc.export({triggerDownload: false, isFinalDoc: true, commentsType: 'clean'})
+        : await withComments(superdoc);
       const file = edition === 'agreed'
         ? new Blob([await exportAgreed(await source.arrayBuffer(), Editor)], {type: docxType}) : source;
       const suffix = {markup: '', proposed: ' (все предложения)', agreed: ' (согласованная редакция)'}[edition];
@@ -712,7 +755,7 @@ async function main() {
     if (!canDownload) return;
     share.disabled = true;
     try {
-      const file = await window.__superdoc.export({triggerDownload: false, isFinalDoc: false, commentsType: 'external'});
+      const file = await withComments(window.__superdoc);
       shareDocument(file, `${doc.title} — с правками`);
     } catch (error) {
       setStatus(`Не удалось подготовить DOCX: ${error.message}`);
@@ -724,7 +767,9 @@ async function main() {
   // ---- версии ----
   $('save-version').hidden = !canEdit;
   $('save-version').onclick = async () => {
-    $('save-version').disabled = true;
+    if (!ready() || saving || !canEdit) return;
+    saving = true;
+    showSync();
     try {
       // Маркер следует за изменениями по тому же каналу, в том числе за чистым удалением.
       // Вектор состояния сам по себе удаление может не отличить.
@@ -740,7 +785,8 @@ async function main() {
     } catch (error) {
       setStatus(`Не удалось сохранить версию: ${error.message}`);
     } finally {
-      $('save-version').disabled = false;
+      saving = false;
+      showSync();
     }
   };
   async function renderVersions() {
@@ -773,7 +819,7 @@ async function main() {
     const drop = member => async () => {
       if (!await confirmAction({title: 'Убрать доступ?', message: `${member.name} потеряет доступ к документу.`, action: 'Убрать доступ'})) return;
       try {
-        await api(`/api/documents/${id}/${member.agent ? 'agent' : `members/${member.id}`}`, { method: 'DELETE' });
+        await api(`/api/documents/${id}/${member.id === fresh.myAgentId ? 'agent' : `members/${member.id}`}`, { method: 'DELETE' });
         await renderMembers();
       } catch (error) {
         $('panel-error').textContent = error.message;
@@ -782,9 +828,9 @@ async function main() {
     const rows = fresh.members.map((member) =>
       element('li', {}, avatar(member), element('span', { class: 'member-name', text: member.agent ? `${member.name} (ИИ)` : member.name }),
         element('span', { class: 'pill', 'data-role': member.role, text: ROLE_NAMES[member.role] }),
-        manage && (member.agent || (fresh.myRole === 'owner' && member.id !== me.id)) ?
+        manage && (member.id === fresh.myAgentId || (fresh.myRole === 'owner' && member.id !== me.id)) ?
           element('button', { class: 'link danger', 'aria-label': `Убрать доступ: ${member.name}`, onclick: drop(member) }, 'Убрать') : null));
-    if (manage && !fresh.members.some((member) => member.agent)) {
+    if (manage && !fresh.members.some((member) => member.id === fresh.myAgentId)) {
       rows.push(element('li', {}, element('span', { class: 'note', style: 'flex:1', text: 'ИИ-агент не допущен к документу.' }), element('button', { class: 'link', onclick: async () => { await api(`/api/documents/${id}/agent`, { method: 'POST', body: {} }); await renderMembers(); } }, 'Допустить агента')));
     }
     $('member-list').replaceChildren(...rows);

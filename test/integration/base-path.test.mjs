@@ -112,3 +112,62 @@ test('πR Doc под базовым путём: маршруты, рамка, в
     assert.match(invite.url, new RegExp('^http://127\\.0\\.0\\.1:' + port + BASE + '/\\?invite='));
   });
 });
+
+test('Профили портала получают раздельные права и могут принять приглашение друг друга', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pir-doc-portal-'));
+  const app = createApp({env:{PIR_DOC_DATA:dir, PIR_DOC_PORT:'0', PIR_DOC_ISSUE_LOGIN_KEYS:'0',
+    PIR_DOC_SSO_SECRET:'portal-test'}, log:()=>{}});
+  await app.listen();
+  t.after(async () => {await app.close(); rmSync(dir, {recursive:true, force:true});});
+  const base = 'http://127.0.0.1:' + app.config.port;
+  const request = (path, token, body, method = body ? 'POST' : 'GET') => fetch(base + '/api/' + path,
+    {method, headers:{'content-type':'application/json', ...(token && {authorization:'Bearer ' + token})},
+      body:body && JSON.stringify(body)});
+  const assertion = (secret, sub) => signAssertion(secret, {sub, name:sub, exp:Date.now()+30000});
+  const issue = async sub => {
+    const response = await request('portal/profiles', app.config.agentToken, {assertion:assertion('portal-test',sub)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const a = await issue('A'), b = await issue('B');
+  const login = (profile, sub) => request('session/assert', null, {profile:profile.id, assertion:assertion(profile.secret, sub)});
+  assert.equal((await login(a,'B')).status, 401);
+  assert.equal((await request('portal/profiles', a.agentToken, {assertion:assertion(a.secret,'A')})).status,403);
+  const owner = await (await login(a,'A')).json();
+  const other = await (await login(b,'B')).json();
+  assert.notEqual(owner.user.id,other.user.id);
+  const doc = app.store.createDocument({title:'Документ',ownerId:owner.user.id,tempDocx:'test/fixtures/contract.docx'});
+  const view = (token, path='', body) => fetch(base + '/api/documents/' + doc.id + path, {
+    method: body ? 'POST':'GET',headers:{cookie:'pir_doc_session='+token,'content-type':'application/json'},
+    body:body && JSON.stringify(body)});
+  assert.equal((await view(other.token)).status,404);
+  const invite = await (await view(owner.token, '/invites', {role:'editor'})).json();
+  const accepted = await fetch(base+'/api/invites/accept',{method:'POST',
+    headers:{cookie:'pir_doc_session='+other.token,'content-type':'application/json'},body:JSON.stringify({token:invite.token})});
+  assert.equal((await accepted.json()).myRole,'editor');
+  assert.equal((await view(owner.token, '/agent',{})).status,200);
+  assert.equal((await request('documents/'+doc.id,a.agentToken)).status,200);
+  assert.equal((await request('documents/'+doc.id,b.agentToken)).status,404);
+  assert.deepEqual(await (await request('documents',b.agentToken)).json(),[]);
+  const ticket = app.auth.issueCollabToken(doc.id,owner.user.id,60000,a.id);
+  assert.ok(app.auth.verifyCollabToken(ticket,doc.id));
+  await view(other.token, '/agent',{});
+  assert.equal((await request('documents/'+doc.id,b.agentToken)).status,200);
+  const {existsSync,writeFileSync} = await import('node:fs');
+  const staged = join(dir,'pending.docx');
+  app.agent.snapshot = async () => {
+    writeFileSync(staged,'временная версия');
+    app.store.removeMember(doc,other.user.id);
+    return staged;
+  };
+  assert.equal((await view(other.token,'/versions',{})).status,404);
+  assert.equal(doc.versions.length,0);
+  assert.equal(existsSync(staged),false);
+  assert.equal((await request('documents/'+doc.id,b.agentToken)).status,404);
+  assert.equal((await request('portal/profiles/'+a.id,app.config.agentToken,null,'DELETE')).status,204);
+  assert.equal((await request('documents',a.agentToken)).status,401);
+  assert.equal((await view(owner.token)).status,401);
+  assert.equal(app.auth.verifyCollabToken(ticket,doc.id),null);
+  assert.equal((await login(a,'A')).status,401);
+  assert.equal((await login(b,'B')).status,200);
+});

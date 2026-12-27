@@ -1,5 +1,5 @@
 // Доступ: сессии по подписанной cookie, токены подключения к комнатам, чтение cookie и тела запроса.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual, randomUUID, randomBytes } from 'node:crypto';
 import { AGENT_ID } from './store.mjs';
 
 export const SESSION_COOKIE = 'pir_doc_session';
@@ -15,25 +15,64 @@ export class Auth {
   constructor(config, store) {
     this.config = config;
     this.store = store;
+    this.profiles = new Map();
+    this.agents = new Map();
+  }
+
+  // Доверенный портал выдаёт изолированному клиенту только его собственные
+  // полномочия. Постоянные ключи портала и программы остаются на сервере.
+  issueProfile(claims) {
+    const {sub, name, email} = claims;
+    const user = this.store.upsertExternalUser({externalId:sub, name, email});
+    const agent = this.store.profileAgent(user);
+    const id = randomUUID();
+    const secret = randomBytes(32).toString('base64url');
+    const agentToken = randomBytes(32).toString('base64url');
+    this.profiles.set(id, {secret, agentToken, sub, name, email});
+    this.agents.set(agentToken, {...agent, profile:id});
+    return {id, secret, agentToken};
+  }
+
+  revokeProfile(id) {
+    this.agents.delete(this.profiles.get(id)?.agentToken);
+    this.profiles.delete(id);
+    this.onRevoke?.(id);
+  }
+
+  userByToken(token) {
+    return this.agents.get(token) ?? this.store.userByToken(token);
+  }
+
+  portalIdentity(assertion, profile) {
+    if (profile === undefined) return verifyAssertion(this.config.assertionSecret, assertion);
+    const grant = this.profiles.get(profile);
+    if (!grant || verifyAssertion(grant.secret, assertion)?.sub !== grant.sub) return null;
+    return {sub:grant.sub, name:grant.name, email:grant.email};
   }
 
   // сессия браузера: "<id>.<срок>" + подпись
-  issueSession(userId) {
+  issueSession(userId, profile) {
     const exp = Date.now() + this.config.sessionTtlMs;
-    return `${userId}.${exp}.${sign(this.config.secret, `${userId}.${exp}`)}`;
+    const body = [userId, exp, ...(profile ? [profile] : [])].join('.');
+    return body + '.' + sign(this.config.secret, body);
   }
 
   parseSession(value) {
-    const [userId, exp, sig] = String(value ?? '').split('.');
+    const parts = String(value ?? '').split('.');
+    if (parts.length !== 3 && (parts.length !== 4 || !this.profiles.has(parts[2]))) return null;
+    const sig = parts.pop();
+    const [userId, exp, profile] = parts;
     if (!userId || !exp || !sig || !/^\d+$/.test(exp) || Number(exp) < Date.now()) return null;
-    if (!equal(sig, sign(this.config.secret, `${userId}.${exp}`))) return null;
-    return this.store.userById(userId);
+    if (!equal(sig, sign(this.config.secret, parts.join('.')))) return null;
+    const user = this.store.userById(userId);
+    return profile && user ? {...user, profile} : user;
   }
 
   // токен подключения участника к одной комнате: "<документ>.<участник>.<срок>" + подпись
-  issueCollabToken(documentId, userId, ttlMs = 60_000) {
+  issueCollabToken(documentId, userId, ttlMs = 60_000, profile) {
     const exp = Date.now() + ttlMs;
-    return `${documentId}.${userId}.${exp}.${sign(this.config.secret, `collab.${documentId}.${userId}.${exp}`)}`;
+    const body = [documentId, userId, exp, ...(profile ? [profile] : [])].join('.');
+    return body + '.' + sign(this.config.secret, 'collab.' + body);
   }
 
   // билет агента: один на всё время работы сервера (процесс движка документов читает его из своего окружения);
@@ -47,12 +86,13 @@ export class Auth {
     if (parts.length === 2 && parts[0] === 'agent') {
       return equal(parts[1], sign(this.config.secret, `agent.${AGENT_ID}`)) ? { documentId, userId: AGENT_ID } : null;
     }
-    if (parts.length !== 4) return null;
-    const [doc, userId, exp, sig] = parts;
+    if (parts.length !== 4 && (parts.length !== 5 || !this.profiles.has(parts[3]))) return null;
+    const sig = parts.pop();
+    const [doc, userId, exp, profile] = parts;
     if (doc !== documentId || !/^\d+$/.test(exp)) return null;
     if (Number(exp) < Date.now()) return null;
-    if (!equal(sig, sign(this.config.secret, `collab.${doc}.${userId}.${exp}`))) return null;
-    return { documentId: doc, userId };
+    if (!equal(sig, sign(this.config.secret, 'collab.' + parts.join('.')))) return null;
+    return { documentId: doc, userId, ...(profile && {profile}) };
   }
 }
 

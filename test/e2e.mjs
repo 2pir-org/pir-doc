@@ -37,6 +37,15 @@ async function openPage(user, path) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
   await context.addCookies([{ name: 'pir_doc_session', value: auth.issueSession(user.id), url: base, httpOnly: true, sameSite: 'Lax' }]);
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname === '/collab') window.testRoom = this;
+      }
+    };
+  });
   page.on('request', (r) => { if (!r.url().startsWith(base)) external.add(new URL(r.url()).host); });
   page.on('pageerror', (e) => console.log(`  [страница ${user.name}: ошибка] ${String(e).slice(0, 160)}`));
   await page.goto(`${base}${path}`);
@@ -274,10 +283,42 @@ try {
   }, 'решения по правкам', 30_000));
   check('второй видит отклонение своего ввода', await until(async () => !(await pageText(bPage)).includes('Проверено Борисом.'), 'отклонение во втором окне', 30_000));
 
+  // Закрытие канала шлюзом и временная недоступность сервиса билетов.
+  let renewed = 0;
+  let resumeTicket;
+  const paused = new Promise(resolve => { resumeTicket = resolve; });
+  await a.page.route('**/collab-token', async route => {
+    if (++renewed === 1) { await paused; return route.fulfill({status:503}); }
+    return route.continue();
+  });
+  await a.page.evaluate(() => {
+    window.beforeReconnect = window.__superdoc;
+    window.testRoom.close();
+  });
+  try {
+    await a.page.waitForFunction(() => document.getElementById('save-version').disabled, null, {timeout:5000});
+    const row = a.page.locator('div.superdoc-line', {hasText:'Датой поставки считается'}).first();
+    await row.dblclick({timeout:8000});
+    await a.page.keyboard.press('End');
+    await a.page.keyboard.type(' Проверка связи.', {delay:15});
+    check('правка остаётся в открытом редакторе при закрытом канале', (await pageText(a.page)).includes('Проверка связи.') &&
+      !(await pageText(bPage)).includes('Проверка связи.'));
+  } finally { resumeTicket(); }
+  check('после разрыва новый билет запрошен повторно без перезагрузки редактора',
+    await until(async () => renewed >= 2 && await a.page.evaluate(() =>
+      window.__superdoc === window.beforeReconnect && document.getElementById('sync-status').textContent === 'Синхронизировано'),
+    'новый билет', 12000));
+  await a.page.unroute('**/collab-token');
+  check('после восстановления правка дошла второму участнику', await until(async () =>
+    (await pageText(bPage)).includes('Проверка связи.'),'доставка накопленных правок'));
+
   // ---- 8. версии и выгрузка ----
   await tool('suggest_replacement', {document_id: document.id, find: 'предварительной оплаты', replace: 'первого платежа'});
   check('новая правка поступила в открытую комнату', await until(async () =>
     (await docApi(a.page, 'trackChanges.list', {})).total === 1, 'новая правка'));
+  // После принятия и отклонения у Бориса должна остаться одна открытая ветка.
+  const openNote = await tool('add_comment', {document_id: document.id, find: 'Датой поставки', text: 'ОТКРЫТЫЙ-ВОПРОС'});
+  await docApi(bPage, 'comments.create', {parentCommentId: openNote.commentId, text:'ОТКРЫТЫЙ-ОТВЕТ'});
   await a.page.click('#panel-toggle');
   // Задержка канала редактирования при доступном HTTP. Маркер не дошёл.
   await a.page.evaluate(() => {
@@ -295,11 +336,23 @@ try {
   check('версия сохранена из интерфейса', await until(async () => (await a.page.locator('#versions .version-entry button').count()) === 1, 'версия в панели', 30_000));
   if (!await a.page.isVisible('#download')) await a.page.click('#doc-more summary');
   const [download] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#download')]);
+  const versionPath = store.versionPath(document.id, 1);
+  // Пояснение к изменению осталось привязано к тексту как открытая ветка.
+  // Ветка вопроса и ответа явно закрыта на шаге 6.
+  const closedNotes = /ОТВЕТ-ЮРИСТА|ВОПРОС-АГЕНТА/;
+  const commentXml = file => {
+    const entries = execFileSync('unzip', ['-Z1', file], {encoding:'utf8'}).split('\n');
+    return entries.includes('word/comments.xml') ? execFileSync('unzip', ['-p', file, 'word/comments.xml'], {encoding:'utf8'}) : '';
+  };
+  check('в сохранённом снимке нет текста закрытых обсуждений', !closedNotes.test(commentXml(versionPath)));
   const markup = join(dataDir, 'export-markup.docx');
   await download.saveAs(markup);
   const xml = (file) => execFileSync('unzip', ['-p', file, 'word/document.xml'], { encoding: 'utf8' });
   const markupXml = xml(markup);
+  check('скачивание с разметкой исключает закрытые обсуждения', !closedNotes.test(commentXml(markup)));
   const commentsXml = execFileSync('unzip', ['-p', markup, 'word/comments.xml'], { encoding: 'utf8' });
+  check('открытая ветка вместе с ответом осталась в обоих файлах', [commentsXml,commentXml(versionPath)].every(
+    xml => xml.includes('СРОК-ПО-ШАБЛОНУ') && xml.includes('ОТКРЫТЫЙ-ВОПРОС') && xml.includes('ОТКРЫТЫЙ-ОТВЕТ') && !xml.includes('&lt;p&gt;')));
   check('выгрузка с правками: Word-разметка и комментарии в файле', markupXml.includes('<w:del ') && /<w:comment [^>]*w:author="Борис Смирнов"/.test(commentsXml) || markupXml.includes('<w:del ') && commentsXml.includes('Борис Смирнов'));
   const final = (await tool('read_document', { document_id: document.id })).suggestions.length;
   if (!await a.page.isVisible('#download-final')) await a.page.click('#doc-more summary');

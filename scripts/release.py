@@ -91,7 +91,7 @@ SUPPORT_FILES = (
 )
 PROGRAM = ("LICENSE", "NOTICE.md", "package.json",
            "server/agent.mjs", "server/auth.mjs", "server/changes.mjs", "server/cli.mjs",
-           "server/config.mjs", "server/http.mjs", "server/index.mjs", "server/mcp.mjs",
+           "server/config.mjs", "server/export.mjs", "server/http.mjs", "server/index.mjs", "server/mcp.mjs",
            "server/rooms.mjs", "server/store.mjs",
            "web/app.js", "web/contract-review.js", "web/doc.html", "web/doc.js",
            "web/editor-appearance.js", "web/index.html", "web/invitations.js",
@@ -112,7 +112,10 @@ def snapshot(root):
             raise ValueError(f"Ссылка или отсутствующий файл выпуска {name}")
         return path.read_bytes()
 
-    files = {name: read(name) for name in PROGRAM + SUPPORT_FILES}
+    # У прежних независимых выпусков не было обработки обсуждений при выгрузке.
+    previous = json.loads(read("package.json"))["version"] in {"0.1.1", "0.1.2"}
+    program = tuple(name for name in PROGRAM if not previous or name != "server/export.mjs")
+    files = {name: read(name) for name in program + SUPPORT_FILES}
     pkg = json.loads(files["package.json"])
     version = pkg["version"]
     number(version)
@@ -142,7 +145,7 @@ def snapshot(root):
     for folder in ("web", "server"):
         for path in (root / folder).iterdir():
             name = path.relative_to(root).as_posix()
-            if name != "web/dist" and name not in PROGRAM:
+            if name != "web/dist" and name not in program:
                 raise ValueError(f"Расширьте список файлов программы для {name}")
 
     hashes = {name: digest(data) for name, data in files.items()}

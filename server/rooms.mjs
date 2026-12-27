@@ -16,6 +16,13 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     if (!journals.has(document)) journals.set(document, {epoch:randomUUID(), seq:0, events:[]});
     return journals.get(document);
   }
+  const access = new Map();
+  function disconnect(matches) {
+    for (const [socket, tickets] of access) if (tickets.some(matches)) socket.destroy();
+  }
+  auth.onRevoke = id => disconnect(ticket => ticket.profile === id);
+  store.onRemove = (id, user) => disconnect(ticket => ticket.documentId === id &&
+    [user, 'agent:' + user].includes(ticket.userId) && !store.roleIn(store.getDocument(id),ticket.userId));
   const hocuspocus = new Hocuspocus({
     quiet: true,
     debounce: 1500,
@@ -41,7 +48,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       renameSync(`${file}.tmp`, file);
       store.restoreReviewLinks(documentName, document);
     },
-    async onAuthenticate({ documentName, token, connection }) {
+    async onAuthenticate({ documentName, token, connection, request }) {
       const ticket = auth.verifyCollabToken(token, documentName);
       const document = ticket && store.getDocument(documentName);
       const role = ticket && document ? store.roleIn(document, ticket.userId) : null;
@@ -49,6 +56,12 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       // в созданную — только если владелец документа его допустил
       const seeding = ticket?.userId === AGENT_ID && document && !document.seeded;
       if (!role && !seeding) throw new Error('доступ к документу не разрешён');
+      const socket = request.socket;
+      if (!access.has(socket)) {
+        access.set(socket, []);
+        socket.once('close', () => access.delete(socket));
+      }
+      access.get(socket).push(ticket);
       if (role === 'viewer') connection.readOnly = true;
     },
   });
@@ -101,9 +114,10 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     },
     // Вносим проверенную правку и пояснение в комнату одним обновлением.
     // Пока движок открывает копию, другой участник мог изменить оригинал.
-    async changeAsAgent(id, prepare) {
+    async changeAsAgent(id, prepare, actor) {
       // При загрузке через агента агент сам владеет документом.
-      const allowed = () => store.hasRole(store.roleIn(store.getDocument(id), AGENT_ID), 'suggester');
+      const allowed = () => (!actor?.profile || auth.profiles.has(actor.profile)) &&
+        store.hasRole(store.roleIn(store.getDocument(id), actor?.id ?? AGENT_ID), 'suggester');
       if (!allowed()) throw new Error('Агент не допущен к документу.');
       const connection = await hocuspocus.openDirectConnection(id);
       const live = connection.document;

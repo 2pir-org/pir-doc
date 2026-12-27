@@ -71,3 +71,26 @@ test('Русские названия встроенных стилей сохр
   assert.equal(styleLabel('Body Text'), 'Основной текст');
   assert.equal(styleLabel('Договор — реквизиты'), 'Договор — реквизиты');
 });
+
+test('Выдача DOCX удаляет закрытые, осиротевшие и пустые записи без повреждения открытой ветки', async () => {
+  const {exportComments} = await import('../../server/export.mjs');
+  const {zipSync,unzipSync,strToU8,strFromU8} = await import('fflate');
+  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"';
+  const base = {
+    '[Content_Types].xml': strToU8('<Types><Override PartName="/word/comments.xml"/></Types>'),
+    'word/_rels/document.xml.rels':strToU8('<Relationships><Relationship Target="comments.xml"/></Relationships>'),
+    'word/document.xml':strToU8('<w:document '+ns+'><w:commentReference w:id="0"/><w:commentReference w:id="3"/></w:document>'),
+    'word/commentsExtended.xml':strToU8('<w15:commentsEx '+ns+'><w15:commentEx w15:paraId="0" w15:done="1"/><w15:commentEx w15:paraId="1" w15:paraIdParent="0"/></w15:commentsEx>'),
+  };
+  const doc = texts => unzipSync(exportComments(zipSync({...base, 'word/comments.xml':strToU8('<w:comments '+ns+'>'+
+    texts.map((text,i)=>'<w:comment w:id="'+i+'"><w:p w14:paraId="'+i+'"><w:r><w:t>'+text+'</w:t></w:r></w:p></w:comment>').join('')+'</w:comments>')})));
+  const closed = ['закрыт','ответ','потерян'];
+  const mixed = doc([...closed,'&lt;p&gt;оставить&lt;/p&gt;']);
+  const xml = strFromU8(mixed['word/comments.xml']);
+  assert.match(xml,/>оставить</);
+  assert.doesNotMatch(xml,/закрыт|ответ|потерян|&lt;p&gt;/);
+  assert.doesNotMatch(strFromU8(mixed['word/document.xml']),/w:id="0"/);
+  const clean = doc(closed);
+  assert.ok(!Object.keys(clean).some(name=>name.startsWith('word/comments')));
+  for (const data of Object.values(clean)) assert.doesNotMatch(strFromU8(data),/commentReference|comments.xml/);
+});

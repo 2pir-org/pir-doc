@@ -6,6 +6,7 @@ import { join } from 'node:path';
 export const ROLES = ['owner', 'editor', 'suggester', 'viewer'];
 const ROLE_RANK = { viewer: 0, suggester: 1, editor: 2, owner: 3 };
 export const AGENT_ID = 'agent';
+export const isAgentId = id => id === AGENT_ID || id.startsWith('agent:');
 
 export const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 export const newToken = (prefix) => `${prefix}_${randomBytes(24).toString('base64url')}`;
@@ -72,6 +73,23 @@ export class Store {
     this.users.data[AGENT_ID] = { id: AGENT_ID, name, email: 'agent@pir-doc.local', createdAt: current?.createdAt ?? new Date().toISOString(), agent: true, tokenHash };
     this.users.save();
     return this.publicUser(this.users.data[AGENT_ID]);
+  }
+
+  // У каждого профиля свой участник с отдельным списком документов.
+  // В файлах нет ключей временного профиля.
+  profileAgent(user) {
+    const id = 'agent:' + user.id;
+    if (!this.users.data[id]) {
+      this.users.data[id] = {id, name:this.config.agentName + ' (' + user.name + ')',
+        agent:true, email:id.slice(6) + '@pir-doc.local', createdAt:new Date().toISOString()};
+      this.users.save();
+    }
+    return this.users.data[id];
+  }
+
+  agentFor(userId) {
+    if (isAgentId(userId)) return userId;
+    return this.users.data['agent:' + userId]?.id ?? AGENT_ID;
   }
 
   userById(id) {
@@ -164,6 +182,9 @@ export class Store {
   removeMember(document, userId) {
     if (document.members[userId] === 'owner') throw new Error('владельца нельзя удалить из участников');
     delete document.members[userId];
+    const personalAgent = 'agent:' + userId;
+    if (!isAgentId(userId) && document.members[personalAgent] !== 'owner') delete document.members[personalAgent];
+    this.onRemove?.(document.id, userId);
     this.touch(document);
   }
 
@@ -276,7 +297,7 @@ export class Store {
 
 // краткое представление документа для списков; names — id участника → имя
 export function summarize(document, names, userId) {
-  const members = Object.entries(document.members).map(([id, role]) => ({ id, role, name: names.get(id) ?? id, agent: id === AGENT_ID }));
+  const members = Object.entries(document.members).map(([id, role]) => ({ id, role, name: names.get(id) ?? id, agent: isAgentId(id) }));
   return { id: document.id, title: document.title, createdAt: document.createdAt, updatedAt: document.updatedAt, myRole: document.members[userId] ?? null, members, versions: document.versions.length };
 }
 
