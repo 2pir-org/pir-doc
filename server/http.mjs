@@ -1,9 +1,10 @@
 // HTTP-интерфейс программы: страницы, API документов, приглашения, версии. Комнаты и MCP — на том же порту.
 import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createReadStream, existsSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, normalize } from 'node:path';
-import { AGENT_ID, ROLES, summarize } from './store.mjs';
+import { AGENT_ID, ROLES, sha256, summarize } from './store.mjs';
 import { readSessionCookie, readBody, readJson, clearSessionCookies, sessionCookie, verifyAssertion } from './auth.mjs';
 import { stripBasePath } from './config.mjs';
 
@@ -55,13 +56,15 @@ export function createHttpHandler(ctx) {
     return { document, role, userId };
   };
   const view = (document, userId) => ({ ...summarize(document, names(), userId), myAgentId:store.agentFor(userId), seeded: document.seeded, source: document.source,
-    versions: document.versions, ...(document.reviewKey ? {reviewKey: document.reviewKey,
+    versions: document.versions, currentVersion: document.currentVersion ?? null,
+    ...(document.reviewKey ? {reviewKey: document.reviewKey,
       reviewRunId: document.reviewRunId ?? null,
       reviewSnapshots: document.reviewSnapshots ?? []} : {}) });
-  const download = (res, file, name) => {
+  const download = (res, file, name, bytes) => {
     if (!existsSync(file)) throw new HttpError(404, 'файл не найден');
-    res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'content-length': statSync(file).size });
-    createReadStream(file).pipe(res);
+    res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'content-length': bytes?.length ?? statSync(file).size, 'cache-control': 'no-store' });
+    if (bytes) res.end(bytes);
+    else createReadStream(file).pipe(res);
   };
 
   const setSession = (res, req, user) => send(res, 200, { user: store.publicUser(user) }, { 'set-cookie': sessionCookie(auth.issueSession(user.id), secure(req)) });
@@ -301,17 +304,25 @@ export function createHttpHandler(ctx) {
         }
         needDocument(req, params[0], 'editor');
       }
+      const current = ctx.rooms.versionCheckpoint(document);
       const snapshot = await agent.snapshot(document.id, config.dataDir, needUser(req));
       try {
         needDocument(req, params[0], 'editor');
-        return store.addVersion(document, { label, by: userId, path: snapshot });
+        return store.addVersion(document, { label, by: userId, path: snapshot, current: current() });
       } finally { rmSync(snapshot, {force:true}); }
     }],
-    ['GET', /^\/api\/documents\/([^/]+)\/versions\/(\d+)\.docx$/, (req, res, params) => {
+    ['GET', /^\/api\/documents\/([^/]+)\/versions\/(\d+)\.docx$/, async (req, res, params) => {
       const { document } = needDocument(req, params[0], 'suggester');
       const entry = document.versions.find((v) => v.n === Number(params[1]));
       if (!entry) throw new HttpError(404, 'версия не найдена');
-      download(res, store.versionPath(document.id, entry.n), `${document.title}-${entry.n}.docx`);
+      const file = store.versionPath(document.id, entry.n);
+      if (!existsSync(file)) throw new HttpError(404, 'файл не найден');
+      const bytes = await readFile(file);
+      needDocument(req, params[0], 'suggester');
+      if (bytes.length !== entry.bytes || sha256(bytes) !== entry.sha256) {
+        throw new HttpError(409, 'Файл не совпадает с сохранённой версией. Скачивание отменено.');
+      }
+      download(res, file, `${document.title}-${entry.n}.docx`, bytes);
     }],
     ['POST', /^\/api\/documents\/([^/]+)\/invites$/, async (req, res, params) => {
       jsonMutation(req);

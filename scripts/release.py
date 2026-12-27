@@ -99,6 +99,25 @@ PROGRAM = ("LICENSE", "NOTICE.md", "package.json",
 ARCHIVE = "web/dist/pir-doc-source.tar.gz"
 
 
+def check_engine(sources, files, lock):
+    """Проверяем происхождение движка отдельно от номеров обёрток SDK и CLI."""
+    web = sources["superdoc"]
+    sdk = sources["@superdoc-dev/sdk"]
+    if web["file"] != sdk["file"] or web["commit"] != sdk["commit"]:
+        raise ValueError("Для веб-редактора и SDK нужны общие исходники SuperDoc")
+    root = "superdoc-" + web["version"] + "/"
+    with tarfile.open(fileobj=io.BytesIO(files[web["file"]]), mode="r:gz") as archive:
+        for path, version in (("packages/superdoc", web["version"]),
+                              ("packages/sdk/langs/node", sdk["version"]),
+                              ("apps/cli", sdk["cli"])):
+            manifest = archive.extractfile(root + path + "/package.json")
+            if not manifest or json.load(manifest)["version"] != version:
+                raise ValueError("Неверная версия в исходниках " + path)
+    for path, entry in lock["packages"].items():
+        if path.startswith("node_modules/@superdoc-dev/sdk-") and entry["version"] != sdk["version"]:
+            raise ValueError("Версия платформенного пакета SDK отличается от общей")
+
+
 def snapshot(root):
     if root.is_symlink():
         raise ValueError("Ссылка вместо каталога выпуска")
@@ -127,7 +146,8 @@ def snapshot(root):
         for name in ("upstream/sources.json", "scripts/build-upstream.sh"):
             files[name] = read(name)
         pending = {"superdoc", "@superdoc-dev/sdk"}
-        for item in json.loads(files["upstream/sources.json"])["sources"]:
+        sources = json.loads(files["upstream/sources.json"])["sources"]
+        for item in sources:
             name, dependency = item["file"], item["name"]
             if (dependency not in pending or not re.fullmatch(r"upstream/[a-z0-9.-]+", name)
                     or not re.fullmatch("[a-f0-9]{40}", item["commit"])
@@ -140,6 +160,8 @@ def snapshot(root):
                 raise ValueError("Не совпадает хеш исходников " + dependency)
         if pending:
             raise ValueError("Неполный комплект исходников SuperDoc")
+        if number(version) >= (0, 1, 5):
+            check_engine({item["name"]: item for item in sources}, files, lock)
     if (pkg["name"] != "pir-doc" or pkg["license"] != "AGPL-3.0-only"
             or pkg["dependencies"] != lock["packages"][""]["dependencies"]
             or lock["version"] != version or lock["packages"][""]["version"] != version):

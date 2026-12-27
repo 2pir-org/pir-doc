@@ -1,6 +1,7 @@
 // Сквозная проверка πR Doc по приёмке ТЗ (пункт 11): два сотрудника и агент на одном DOCX.
 // Запуск: node test/e2e.mjs   (нужен Chromium: путь в PIR_DOC_CHROME, иначе ищется в кэше Playwright)
 import { chromium } from 'playwright-core';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -60,6 +61,18 @@ async function waitReady(page) {
   await page.waitForTimeout(1500);
 }
 const pageText = (page) => page.evaluate(() => document.body.innerText);
+async function clickDownload(page) {
+  if (!await page.isVisible('#download')) await page.click('#doc-more summary');
+  await page.click('#download');
+}
+async function sameVersion(page, record, n, action) {
+  const [download] = await Promise.all([page.waitForEvent('download', {timeout: 30000}), action()]);
+  const bytes = readFileSync(await download.path());
+  const entry = record.versions.find(v => v.n === n);
+  check(`скачан весь DOCX версии ${n} с исходной SHA-256`,
+    bytes.equals(readFileSync(store.versionPath(record.id, n))) &&
+    createHash('sha256').update(bytes).digest('hex') === entry.sha256);
+}
 async function until(fn, label, timeout = 20_000) {
   const start = Date.now();
   while (Date.now() - start < timeout) { if (await fn()) return true; await wait(500); }
@@ -116,9 +129,11 @@ try {
   check('владелец видит вопрос агента', (await pageText(a.page)).includes('ВОПРОС-АГЕНТА'));
   await a.page.screenshot({ path: join(dataDir, '1-owner.png') });
 
-  // Открываем именно выгрузку из браузера в новой комнате.
-  if (!await a.page.isVisible('#download')) await a.page.click('#doc-more summary');
-  const [firstDownload] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#download')]);
+  // Отдельный экспорт с разметкой по-прежнему должен открываться в новой комнате.
+  if (!await a.page.isVisible('#download-final')) await a.page.click('#doc-more summary');
+  await a.page.click('#download-final');
+  await a.page.check('#export-dialog [value=markup]');
+  const [firstDownload] = await Promise.all([a.page.waitForEvent('download'), a.page.click('#export-save')]);
   const firstFile = join(dataDir, 'one-change.docx');
   await firstDownload.saveAs(firstFile);
   const firstXml = execFileSync('unzip', ['-p', firstFile, 'word/document.xml'], {encoding: 'utf8'});
@@ -134,7 +149,20 @@ try {
   check('отклонение одним нажатием возвращает исходный срок', await until(async () =>
     (await docApi(imported.page, 'trackChanges.list', {})).total === 0 &&
     (await pageText(imported.page)).includes('10 (десяти) рабочих дней'), 'единое отклонение'));
+  await clickDownload(imported.page);
+  await imported.page.waitForSelector('#download-dialog[open]');
+  check('без версий доступно сохранение первой версии', await imported.page.isHidden('#download-previous') &&
+    await imported.page.isVisible('#download-save'));
+  await imported.page.keyboard.press('Escape');
+  check('отмена не создаёт версию', copy.versions.length === 0);
+  await clickDownload(imported.page);
+  await sameVersion(imported.page, copy, 1, () => imported.page.click('#download-save'));
   await imported.context.close();
+  const reopened = await openPage(anna, '/doc.html?id=' + copy.id);
+  await waitReady(reopened.page);
+  await sameVersion(reopened.page, copy, 1, () => clickDownload(reopened.page));
+  check('повторное открытие и скачивание не создают новую версию', copy.versions.length === 1);
+  await reopened.context.close();
 
   const separate = store.createDocument({title: 'Вставка и удаление', ownerId: anna.id,
     tempDocx: resolve('test/fixtures/contract.docx')});
@@ -353,6 +381,9 @@ try {
   check('в сохранённом снимке нет текста закрытых обсуждений', !closedNotes.test(commentXml(versionPath)));
   const markup = join(dataDir, 'export-markup.docx');
   await download.saveAs(markup);
+  check('обычная загрузка выдаёт точную сохранённую версию без нового экспорта',
+    document.versions.length === 1 && readFileSync(markup).equals(readFileSync(versionPath)) &&
+    createHash('sha256').update(readFileSync(markup)).digest('hex') === document.versions[0].sha256);
   const xml = (file) => execFileSync('unzip', ['-p', file, 'word/document.xml'], { encoding: 'utf8' });
   const markupXml = xml(markup);
   check('скачивание с разметкой исключает закрытые обсуждения', !closedNotes.test(commentXml(markup)));
@@ -398,6 +429,24 @@ try {
   check('наблюдатель получает правку без зависания отправки', await until(async () =>
     (await pageText(observer.page)).includes('Проверка чтения.') &&
     await observer.page.locator('#sync-status').textContent() === 'Синхронизировано', 'чтение', 5000));
+
+  await clickDownload(bPage);
+  await bPage.waitForSelector('#download-dialog[open]');
+  check('участник с правом предложений видит чужую правку и не может сохранить версию',
+    await bPage.isHidden('#download-save') && await bPage.isVisible('#download-previous'));
+  await sameVersion(bPage, document, 1, () => bPage.click('#download-previous'));
+  await clickDownload(a.page);
+  await sameVersion(a.page, document, 1, () => a.page.click('#download-previous'));
+  check('выбор последней версии не записывает новые правки', document.versions.length === 1);
+  await clickDownload(a.page);
+  await sameVersion(a.page, document, 2, () => a.page.click('#download-save'));
+  check('сохранена ровно одна новая версия с последней правкой',
+    document.versions.length === 2 && plain(store.versionPath(document.id, 2)).includes('Проверка чтения.'));
+  await sameVersion(bPage, document, 2, () => clickDownload(bPage));
+  if (await a.page.isHidden('#versions')) await a.page.click('#panel-toggle');
+  await a.page.locator('#versions .version-entry button').last().click();
+  await sameVersion(a.page, document, 1, () => a.page.click('#preview-download'));
+  await a.page.click('#preview-close');
 
   const remove = async userId => {
     const response = await a.page.request.delete(base + '/api/documents/' + document.id + '/members/' + userId);

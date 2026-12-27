@@ -3,19 +3,18 @@
   "sources": [
     {
       "name": "superdoc",
-      "version": "1.47.6",
-      "commit": "d3a669f14e4c00443f9be6fbd8e16cd40d55b831",
-      "file": "upstream/superdoc-1.47.6.tar.gz",
-      "sha256": "e0422c6a98ca746130e84762bbad8cc6d78df7ac9b8b35b2be6eb9b6e6896ace"
+      "version": "1.47.7",
+      "commit": "0277955be2fba5eb5b3073bd73b01b7e4fea442e",
+      "file": "upstream/superdoc-1.47.7.tar.gz",
+      "sha256": "cc79d568f0a66d6b696ab8c9d6727020a6f8850bf05c665bf9dd4b81915d0f93"
     },
     {
       "name": "@superdoc-dev/sdk",
-      "version": "1.23.3",
-      "commit": "5f900ba9cde529d399748958c5d7adb18eb91498",
-      "file": "upstream/sdk-1.23.3.patch.gz",
-      "sha256": "9df627e902406a9bbb52f37793193873317a124376730a3b69b9dc53d2d2b8e9",
-      "base": "d3a669f14e4c00443f9be6fbd8e16cd40d55b831",
-      "cli": "0.23.2"
+      "version": "1.23.4",
+      "commit": "0277955be2fba5eb5b3073bd73b01b7e4fea442e",
+      "file": "upstream/superdoc-1.47.7.tar.gz",
+      "sha256": "cc79d568f0a66d6b696ab8c9d6727020a6f8850bf05c665bf9dd4b81915d0f93",
+      "cli": "0.23.3"
     }
   ]
 }

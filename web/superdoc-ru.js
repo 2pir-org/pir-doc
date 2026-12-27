@@ -1,12 +1,12 @@
-// Русская редакция интерфейса SuperDoc 1.47.6 для πR Doc.
+// Русская редакция интерфейса SuperDoc 1.47.7 для πR Doc.
 // Только сборочные модули UI. Документ, ввод пользователя, коды команд,
 // названия стилей в OOXML и содержимое node_modules остаются неизменными.
 import {createHash} from 'node:crypto';
 import {basename} from 'node:path';
 
 const sources = {
-  'src-CQEXB2cH.es.js': '19633891f2bbbffa204d25b6a1aad41c52f4ac3a5e8bcc6dc3452b2ac0b343f0',
-  'create-theme-vtO5EGpD.es.js': '45a0371647a7dc63c5cafac31b662d27108b9fd07059e62fb6b58c932e5b3e80',
+  'src-CqCpl8Hs.es.js': '62ef323f833c863ac0d75d17d322aee860eaa46135415e0a85699c3cf4ce7cb9',
+  'create-theme-AgBN7Rl0.es.js': 'e44e043977d1ec4a893eb5df17e482e6323baf671e021c830fb0b076a20acf92',
 };
 
 const labels = {

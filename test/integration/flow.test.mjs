@@ -123,6 +123,7 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     assert.equal((await tool('list_suggestions', { document_id: id })).length, 2);
     const version = await tool('save_version', { document_id: id, label: 'Проверка' });
     assert.equal(version.n, 1);
+    assert.equal((await call(`/api/documents/${id}`, {cookie:ctx.cookie})).data.currentVersion, version.n);
     const file = await call(`/api/documents/${id}/versions/1.docx`, { cookie: ctx.cookie });
     const xml = execFileSync('unzip', ['-p', join(dataDir, 'files', id, 'v-0001.docx'), 'word/document.xml'], { encoding: 'utf8' });
     assert.ok(xml.includes('<w:ins ') && xml.includes('<w:del ') && file.data.byteLength === version.bytes);

@@ -749,45 +749,99 @@ async function main() {
     const source = await superdoc.export({triggerDownload: false, isFinalDoc: false, commentsType: 'external'});
     return new Blob([exportComments(new Uint8Array(await source.arrayBuffer()))], {type: docxType});
   }
-  const download = async (final) => {
-    if (closed || !canDownload || (final && !canEdit)) return;
-    const action = $(final ? 'download-final' : 'download');
+  function saveFile(file, name) {
+    if (closed) return;
+    const url = URL.createObjectURL(file);
+    element('a', {href: url, download: name}).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  async function chooseVersion() {
+    // За время работы другой сотрудник мог добавить версию или изменить документ.
+    const fresh = await api(`/api/documents/${id}`);
+    if (closed) return;
+    const last = fresh.versions.at(-1);
+    const connected = ready();
+    if (last && fresh.currentVersion === last.n && connected && !pendingEdits()) return last;
+
+    const dialog = $('download-dialog');
+    const save = $('download-save');
+    const previous = $('download-previous');
+    const hint = !canEdit ? 'Новые версии сохраняют владелец и редакторы.' :
+      !connected ? 'Для сохранения дождитесь восстановления связи.' : '';
+    $('download-heading').textContent = last ? 'Какую версию скачать?' : 'Сохранённых версий пока нет';
+    $('download-info').textContent = [
+      last ? `Версия ${last.n} сохранена ${formatDate(last.createdAt)}. Последние правки могут в неё не входить.` :
+        'Для скачивания нужна первая сохранённая версия.', hint,
+    ].filter(Boolean).join(' ');
+    previous.hidden = !last;
+    if (last) previous.textContent = `Скачать версию ${last.n}`;
+    save.hidden = !canEdit || !connected;
+    dialog.returnValue = '';
+    const dismissed = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+    dialog.showModal();
+    await dismissed;
+    if (closed) return;
+    if (dialog.returnValue === 'save' && canEdit) return saveVersion();
+    if (dialog.returnValue === 'previous') return last;
+  }
+
+  $('download').onclick = async () => {
+    const button = $('download');
+    if (closed || !canDownload || button.disabled) return;
+    button.disabled = true;
+    try {
+      const version = await chooseVersion();
+      if (closed || !version) return;
+      // Запрашиваем именно выбранный номер, даже если за это время появилась ещё одна версия.
+      const res = await fetch(apiUrl(`/api/documents/${id}/versions/${version.n}.docx`), {cache:'no-store'});
+      if (!res.ok) {
+        const info = await res.json().catch(() => null);
+        throw Object.assign(new Error(info?.error || `HTTP ${res.status}`), {status:res.status, code:info?.code});
+      }
+      const bytes = await res.arrayBuffer();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+      if (version.bytes !== bytes.byteLength || hash !== version.sha256) {
+        throw new Error('Полученный файл не совпадает с сохранённой версией.');
+      }
+      saveFile(new Blob([bytes], {type:docxType}), `${doc.title}-${version.n}.docx`);
+    } catch (error) {
+      if (unavailable(error)) return closeAccess('ended');
+      setStatus(`Не удалось скачать DOCX: ${error.message}`);
+    } finally { button.disabled = false; }
+  };
+
+  $('download-final').hidden = !canEdit;
+  $('download-final').onclick = async () => {
+    if (closed || !canEdit) return;
+    const action = $('download-final');
     action.disabled = true;
     try {
       const superdoc = window.__superdoc;
-      let edition = 'markup';
-      if (final) {
-        const revision = superdoc.activeEditor.state.doc;
-        const dialog = $('export-dialog');
-        const pending = listTrackedChanges(superdoc.activeEditor.doc).length;
-        $('export-count').textContent = 'Предложений без решения — ' + pending + '. Документ в редакторе не изменится.';
-        dialog.querySelector('form').reset();
-        dialog.returnValue = '';
-        $('export-cancel').onclick = () => dialog.close();
-        const dismissed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
-        dialog.showModal();
-        await dismissed;
-        if (closed || dialog.returnValue !== 'save') return;
-        if (revision !== superdoc.activeEditor.state.doc) throw new Error('Текст изменился. Проверьте документ и выберите редакцию заново.');
-        edition = dialog.querySelector(':checked').value;
-      }
-      const proposed = edition === 'proposed';
-      const source = proposed ? await superdoc.export({triggerDownload: false, isFinalDoc: true, commentsType: 'clean'})
+      const revision = superdoc.activeEditor.state.doc;
+      const dialog = $('export-dialog');
+      const pending = listTrackedChanges(superdoc.activeEditor.doc).length;
+      $('export-count').textContent = 'Предложений без решения — ' + pending + '. Документ в редакторе не изменится.';
+      dialog.querySelector('form').reset();
+      dialog.returnValue = '';
+      $('export-cancel').onclick = () => dialog.close();
+      const dismissed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+      dialog.showModal();
+      await dismissed;
+      if (closed || dialog.returnValue !== 'save') return;
+      if (revision !== superdoc.activeEditor.state.doc) throw new Error('Текст изменился. Проверьте документ и выберите редакцию заново.');
+      const edition = dialog.querySelector(':checked').value;
+      const source = edition === 'proposed' ? await superdoc.export({triggerDownload: false, isFinalDoc: true, commentsType: 'clean'})
         : await withComments(superdoc);
       const file = edition === 'agreed'
         ? new Blob([await exportAgreed(await source.arrayBuffer(), Editor)], {type: docxType}) : source;
-      const suffix = {markup: '', proposed: ' (все предложения)', agreed: ' (согласованная редакция)'}[edition];
-      if (closed) return;
-      const url = URL.createObjectURL(file);
-      element('a', { href: url, download: `${doc.title}${suffix}.docx` }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const suffix = {markup: ' (с разметкой)', proposed: ' (все предложения)', agreed: ' (согласованная редакция)'}[edition];
+      saveFile(file, `${doc.title}${suffix}.docx`);
     } catch (error) {
-      setStatus(`Не удалось скачать DOCX: ${error.message}`);
-    } finally {
-      action.disabled = false;
-    }
+      setStatus(`Не удалось подготовить копию: ${error.message}`);
+    } finally { action.disabled = false; }
   };
-  $('download').onclick = () => download(false);
   const share = $('share-document');
   share.hidden = !framed || !canDownload;
   share.onclick = async () => {
@@ -801,13 +855,13 @@ async function main() {
       setStatus(`Не удалось подготовить DOCX: ${error.message}`);
     } finally {share.disabled = false;}
   };
-  $('download-final').hidden = !canEdit;
-  $('download-final').onclick = () => download(true);
 
   // ---- версии ----
   $('save-version').hidden = !canEdit;
-  $('save-version').onclick = async () => {
-    if (!ready() || saving || !canEdit) return;
+  $('save-version').onclick = () => saveVersion();
+  async function saveVersion() {
+    if (closed || saving || !canEdit) return;
+    if (!ready()) return setStatus('Нет связи с документом. Попробуйте сохранить ещё раз.');
     saving = true;
     showSync();
     try {
@@ -815,13 +869,15 @@ async function main() {
       // Вектор состояния сам по себе удаление может не отличить.
       const barriers = ydoc.getMap('save-barriers');
       const barrier = crypto.randomUUID();
+      let version;
       barriers.set(barrier, true);
       setStatus('Проверяем доставку правок…');
       try {
-        await api(`/api/documents/${id}/versions`, {method: 'POST', body: {barrier}});
+        version = await api(`/api/documents/${id}/versions`, {method: 'POST', body: {barrier}});
       } finally { barriers.delete(barrier); }
       await renderVersions();
       setStatus('Версия сохранена.');
+      return version;
     } catch (error) {
       if (unavailable(error)) return closeAccess('ended');
       setStatus(`Не удалось сохранить версию: ${error.message}`);
@@ -829,7 +885,7 @@ async function main() {
       saving = false;
       showSync();
     }
-  };
+  }
   async function renderVersions() {
     const versions = await api(`/api/documents/${id}/versions`);
     $('versions').replaceChildren(

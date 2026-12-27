@@ -1,10 +1,11 @@
 // Сохранение через API должно оставлять только исходный DOCX и явные версии.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { strFromU8, unzipSync } from 'fflate';
 import { createApp } from '../../server/index.mjs';
 
 test('рабочие копии SDK не переживают сохранение, ошибку и удаление', async t => {
@@ -34,7 +35,39 @@ test('рабочие копии SDK не переживают сохранени
   const headers = {cookie:'pir_doc_session=' + app.auth.issueSession(owner.id), 'content-type':'application/json'};
   const saved = await fetch(endpoint + '/versions', {method:'POST', headers, body:'{}'});
   assert.equal(saved.status, 200);
-  assert.equal((await saved.json()).n, 1);
+  const version = await saved.json();
+  assert.equal(version.n, 1);
+  const file = app.store.versionPath(doc.id, 1);
+  const bytes = readFileSync(file);
+  const custom = strFromU8(unzipSync(bytes)['docProps/custom.xml']);
+  const webVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).dependencies.superdoc;
+  assert.equal(custom.match(/name="SuperdocVersion"[^>]*><[^>]+>([^<]+)/u)?.[1], webVersion,
+    'SDK обязан сохранять DOCX тем же движком, который использует браузер');
+  const getVersion = () => fetch(endpoint + '/versions/1.docx', {headers});
+  const received = Buffer.from(await (await getVersion()).arrayBuffer());
+  assert.deepEqual(received, bytes);
+  assert.equal(createHash('sha256').update(received).digest('hex'), version.sha256);
+  const current = async () => (await (await fetch(endpoint, {headers})).json()).currentVersion;
+  assert.equal(await current(), 1);
+  const broken = Buffer.from(bytes);
+  broken[5] ^= 1;
+  writeFileSync(file, broken);
+  try { assert.equal((await getVersion()).status, 409, 'повреждённая версия не выдаётся'); }
+  finally { writeFileSync(file, bytes); }
+  const checkpoint = app.rooms.versionCheckpoint(doc);
+  app.store.setMember(doc, 'agent', 'suggester');
+  await app.rooms.changeAsAgent(doc.id, async room => {
+    room.getMap('save-barriers').set('test', true);
+    room.getMap('save-barriers').delete('test');
+  });
+  assert.equal(await current(), 1, 'служебный обмен не меняет редакцию');
+  await app.rooms.changeAsAgent(doc.id, async room => {
+    const body = room.getXmlFragment('supereditor');
+    body.delete(body.length - 1, 1);
+  });
+  assert.equal(checkpoint(), false, 'правка во время экспорта не должна считаться сохранённой');
+  assert.equal(await current(), null, 'чистое удаление отличает редакцию от версии');
+  assert.deepEqual(Buffer.from(await (await getVersion()).arrayBuffer()), bytes);
   const expected = ['source.docx', 'v-0001.docx'].map(name => join('files', doc.id, name));
   assert.deepEqual(files(), expected);
   await assert.rejects(app.agent.snapshot(doc.id, app.store.sourcePath(doc.id), owner));

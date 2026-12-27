@@ -231,11 +231,12 @@ export class Store {
     this.documents.save();
   }
 
-  addVersion(document, { label, by, path }) {
+  addVersion(document, { label, by, path, current = false }) {
     const bytes = readFileSync(path);
     const n = (document.versions.at(-1)?.n ?? 0) + 1;
     renameSync(path, this.versionPath(document.id, n));
     document.versions.push({ n, label: label || `Версия ${n}`, createdAt: new Date().toISOString(), createdBy: by, bytes: bytes.length, sha256: sha256(bytes) });
+    document.currentVersion = current ? n : null;
     this.touch(document);
     return document.versions.at(-1);
   }

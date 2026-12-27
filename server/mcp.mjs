@@ -104,9 +104,10 @@ export function buildMcpServer(ctx, actor = {id:AGENT_ID}) {
     inputSchema: { document_id: documentId, label: z.string().max(200).optional().describe('Название версии') },
   }, async (a) => {
     const entry = await run(a.document_id, async (d, agent) => {
+      const current = ctx.rooms.versionCheckpoint(d);
       const snapshot = await agent.snapshot(d.id, ctx.config.dataDir);
       try {
-        return ctx.store.addVersion(access(d.id), { label: a.label, by: agentId, path: snapshot });
+        return ctx.store.addVersion(access(d.id), { label: a.label, by: agentId, path: snapshot, current: current() });
       } finally { rmSync(snapshot, {force:true}); }
     });
     return entry;

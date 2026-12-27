@@ -13,7 +13,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   // журнал хранит только время изменений, пока сам документ существует.
   const journals = new WeakMap();
   function journal(document) {
-    if (!journals.has(document)) journals.set(document, {epoch:randomUUID(), seq:0, events:[]});
+    if (!journals.has(document)) journals.set(document, {epoch:randomUUID(), seq:0, revision:0, events:[]});
     return journals.get(document);
   }
   const access = new Map();
@@ -34,6 +34,12 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   store.onDelete = id => disconnect(ticket => ticket.documentId === id);
   store.onRemove = (id, user) => disconnect(ticket => ticket.documentId === id &&
     [user, 'agent:' + user].includes(ticket.userId) && !store.roleIn(store.getDocument(id),ticket.userId));
+  function persistRoom(id, room) {
+    const file = store.roomPath(id);
+    writeFileSync(`${file}.tmp`, Y.encodeStateAsUpdate(room));
+    renameSync(`${file}.tmp`, file);
+    store.restoreReviewLinks(id, room);
+  }
   const hocuspocus = new Hocuspocus({
     quiet: true,
     debounce: 1500,
@@ -42,10 +48,23 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       const file = store.roomPath(documentName);
       if (existsSync(file)) Y.applyUpdate(document, new Uint8Array(readFileSync(file)));
       store.restoreReviewLinks(documentName, document);
-      document.on('update', () => {
+      const barriers = document.getMap('save-barriers');
+      const meta = document.getMap('meta');
+      document.on('update', (_update, _origin, _doc, transaction) => {
         const entry = store.getDocument(documentName);
         if (!entry) return;
         const log = journal(entry);
+        // Учитываем и чистые удаления, и правки других участников. Маркеры
+        // доставки и время загрузки частей DOCX редакцию не меняют.
+        for (const [type, keys] of transaction.changed) {
+          if (type === barriers || (type === meta && keys.size === 1 && keys.has('partsLastHydratedAt'))) continue;
+          log.revision++;
+          if (entry.currentVersion) {
+            delete entry.currentVersion;
+            store.touch(entry);
+          }
+          break;
+        }
         log.events.push({kind:'update', sequence:++log.seq, at:new Date().toISOString()});
         if (log.events.length > 100) log.events.shift();
       });
@@ -53,11 +72,7 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     async onStoreDocument({ documentName, document }) {
       // Последнее отключение может прийти уже после удаления документа.
       if (!store.getDocument(documentName)) return;
-      const file = store.roomPath(documentName);
-      const update = Y.encodeStateAsUpdate(document);
-      writeFileSync(`${file}.tmp`, update);
-      renameSync(`${file}.tmp`, file);
-      store.restoreReviewLinks(documentName, document);
+      persistRoom(documentName, document);
     },
     async onAuthenticate({ documentName, token, connection, request }) {
       const ticket = auth.verifyCollabToken(token, documentName);
@@ -93,6 +108,18 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   });
 
   return {
+    // Если во время экспорта поступила правка, файл остаётся в истории,
+    // но текущей редакцией его считать уже нельзя.
+    versionCheckpoint(document) {
+      const log = journal(document);
+      const revision = log.revision;
+      return () => {
+        if (revision !== log.revision) return false;
+        const room = hocuspocus.documents.get(document.id);
+        if (room) persistRoom(document.id, room);
+        return true;
+      };
+    },
     changes(document, since) {
       const {epoch, seq, events} = journal(document);
       const cursor = epoch + '.' + seq;
