@@ -103,6 +103,12 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     assert.equal((await call(`/api/documents/${ctx.doc}/agent`, { method: 'POST', cookie: ctx.cookie, body: {} })).data.members.filter((m) => m.agent).length, 1);
     const tool = async (name, args) => { const r = await mcp.callTool({ name, arguments: args }); return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text); };
     const id = ctx.doc;
+    const endpoint = '/api/documents/' + id + '/changes';
+    assert.equal((await call(endpoint)).status,401);
+    const watch = path => call(endpoint + path, {cookie:ctx.cookie});
+    const {cursor} = (await watch('')).data;
+    assert.equal((await watch('?since=bad')).status,400);
+    assert.equal((await watch('?since=' + '0'.repeat(36) + '.1')).data.reset,true);
     assert.equal((await tool('suggest_replacement', { document_id: id, find: 'нет такого текста', replace: 'x' })).error !== undefined, true);
     assert.ok((await tool('suggest_replacement', { document_id: id, find: '10 (десяти) рабочих дней', replace: '30 (тридцать) календарных дней', comment: 'Срок по шаблону — 30 календарных дней.' })).commentId);
     assert.equal((await tool('suggest_insertion', { document_id: id, after: 'Арбитражном суде города Москвы', text: ' (после претензии)' })).inserted, ' (после претензии)');
@@ -120,6 +126,11 @@ test('интеграционный прогон: API, комнаты, MCP', asyn
     const file = await call(`/api/documents/${id}/versions/1.docx`, { cookie: ctx.cookie });
     const xml = execFileSync('unzip', ['-p', join(dataDir, 'files', id, 'v-0001.docx'), 'word/document.xml'], { encoding: 'utf8' });
     assert.ok(xml.includes('<w:ins ') && xml.includes('<w:del ') && file.data.byteLength === version.bytes);
+    const changed = (await watch('?since=' + cursor)).data;
+    assert.equal(changed.reset,false);
+    assert.ok(changed.changes.length);
+    assert.deepEqual(Object.keys(changed.changes[0]).sort(), ['at','kind','sequence']);
+    assert.deepEqual((await watch('?since=' + changed.cursor)).data.changes, []);
   });
 
   await t.test('наблюдатель читает комнату без выгрузки исходника и версий', async () => {

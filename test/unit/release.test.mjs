@@ -15,6 +15,7 @@ test('Для самостоятельного запуска и подключе
     }
   }
   for (const file of ['web/index.html', 'web/doc.html']) {
+    assert.match(read(file), /license[.]txt/);
     assert.match(read(file), /<a [^>]+href="\.\/pir-doc-source\.tar\.gz"[^>]+>Исходный код πR Doc<\/a>/);
   }
   assert.match(pkg.scripts.build, /release\.py/);

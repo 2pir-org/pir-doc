@@ -45,6 +45,10 @@ test('πR Doc под базовым путём: маршруты, рамка, в
   await t.test('маршруты отвечают и с префиксом, и без него', async () => {
     assert.equal((await call('/api/health')).status, 200, 'путь без префикса — его уже снял портал DSH');
     const health = await call(BASE + '/api/health');
+    assert.equal(health.data.protocol, 1);
+    const license = await call(BASE + '/license.txt');
+    assert.match(license.data, /GNU AFFERO GENERAL PUBLIC LICENSE/);
+    assert.match(license.data, /Harbour/);
     assert.equal(health.status, 200, 'путь с префиксом');
     assert.deepEqual(health.data.portal, {basePath:BASE, sso:true, sameOrigin:true});
     assert.ok(!JSON.stringify(health.data).includes(app.config.assertionSecret));

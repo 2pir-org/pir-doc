@@ -117,6 +117,24 @@ def snapshot(root):
     version = pkg["version"]
     number(version)
     lock = json.loads(files["package-lock.json"])
+    # Первая автономная редакция сохраняется только для сверки предыдущего выпуска.
+    if version != "0.1.1":
+        for name in ("upstream/sources.json", "scripts/build-upstream.sh"):
+            files[name] = read(name)
+        pending = {"superdoc", "@superdoc-dev/sdk"}
+        for item in json.loads(files["upstream/sources.json"])["sources"]:
+            name, dependency = item["file"], item["name"]
+            if (dependency not in pending or not re.fullmatch(r"upstream/[a-z0-9.-]+", name)
+                    or not re.fullmatch("[a-f0-9]{40}", item["commit"])
+                    or pkg["dependencies"].get(dependency) != item["version"]
+                    or lock["packages"]["node_modules/" + dependency]["version"] != item["version"]):
+                raise ValueError("Исходники SuperDoc не соответствуют зависимостям")
+            pending.remove(dependency)
+            files[name] = read(name)
+            if digest(files[name]) != item["sha256"]:
+                raise ValueError("Не совпадает хеш исходников " + dependency)
+        if pending:
+            raise ValueError("Неполный комплект исходников SuperDoc")
     if (pkg["name"] != "pir-doc" or pkg["license"] != "AGPL-3.0-only"
             or pkg["dependencies"] != lock["packages"][""]["dependencies"]
             or lock["version"] != version or lock["packages"][""]["version"] != version):
@@ -151,8 +169,8 @@ def inputs(files):
     legacy = LEGACY_VENDOR + "package.json" in files
     prefix = LEGACY_VENDOR if legacy else ""
     result = {k: v for k, v in files.items() if k.startswith(prefix + "server/") or
-              k.startswith(prefix + "web/") or k.startswith("build/") or
-              k in (prefix + "LICENSE", prefix + "NOTICE.md", "vite.config.mjs",
+              k.startswith(prefix + "web/") or k.startswith(("build/", "upstream/")) or
+              k in ("scripts/build-upstream.sh", prefix + "LICENSE", prefix + "NOTICE.md", "vite.config.mjs",
                     "scripts/release.py", "Dockerfile", "docker-compose.yml")}
     if legacy:
         for page in ("web/index.html", "web/doc.html"):

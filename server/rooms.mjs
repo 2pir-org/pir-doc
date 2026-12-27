@@ -1,6 +1,7 @@
 // Комнаты совместной работы: сервер Hocuspocus (MIT) внутри нашего процесса на том же порту,
 // что и HTTP. Хранит состояние документа комнаты (Yjs) файлом; подключение — только по токену и участнику документа.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { Hocuspocus } from '@hocuspocus/server';
 import { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
@@ -8,6 +9,13 @@ import { AGENT_ID } from './store.mjs';
 import { stripBasePath } from './config.mjs';
 
 export function createRooms({ config, store, auth, log, httpServer }) {
+  // Состояние совместного редактирования остаётся на сервере. Публичный
+  // журнал хранит только время изменений, пока сам документ существует.
+  const journals = new WeakMap();
+  function journal(document) {
+    if (!journals.has(document)) journals.set(document, {epoch:randomUUID(), seq:0, events:[]});
+    return journals.get(document);
+  }
   const hocuspocus = new Hocuspocus({
     quiet: true,
     debounce: 1500,
@@ -16,6 +24,13 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       const file = store.roomPath(documentName);
       if (existsSync(file)) Y.applyUpdate(document, new Uint8Array(readFileSync(file)));
       store.restoreReviewLinks(documentName, document);
+      document.on('update', () => {
+        const entry = store.getDocument(documentName);
+        if (!entry) return;
+        const log = journal(entry);
+        log.events.push({kind:'update', sequence:++log.seq, at:new Date().toISOString()});
+        if (log.events.length > 100) log.events.shift();
+      });
     },
     async onStoreDocument({ documentName, document }) {
       // Последнее отключение может прийти уже после удаления документа.
@@ -51,6 +66,15 @@ export function createRooms({ config, store, auth, log, httpServer }) {
   });
 
   return {
+    changes(document, since) {
+      const {epoch, seq, events} = journal(document);
+      const cursor = epoch + '.' + seq;
+      if (since === null) return {cursor, changes:[], reset:false};
+      const sequence = Number(since.split('.')[1]);
+      const reset = !since.startsWith(epoch + '.') || !Number.isSafeInteger(sequence) ||
+        sequence > seq || sequence < seq - events.length;
+      return {cursor, changes:reset ? [] : events.filter(event => event.sequence > sequence), reset};
+    },
     async waitForEntry(id, name, key) {
       const room = hocuspocus.documents.get(id);
       if (!room) return false;

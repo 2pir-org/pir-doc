@@ -41,7 +41,7 @@ input, select { padding: 5px 10px; border: 1px solid var(--line); border-radius:
   text-decoration: underline; text-underline-offset: .17em; padding-block: .28rem; white-space: nowrap; }
 .top .source-code:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .library > .top { flex-wrap: wrap; gap: .35rem .85rem; }
-.library .source-code { margin-inline-start: auto; }
+.library .source-code[download] { margin-inline-start: auto; }
 :root[data-framed] .library > .top { padding: .12rem .25rem; background: transparent; border: 0; }
 :root[data-framed] .library > .top .brand { display: none; }
 :root[data-framed] .wrap { max-width: none; padding: 4px 2px 20px; }

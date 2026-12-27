@@ -1,6 +1,6 @@
 // HTTP-интерфейс программы: страницы, API документов, приглашения, версии. Комнаты и MCP — на том же порту.
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, normalize } from 'node:path';
 import { AGENT_ID, ROLES, summarize } from './store.mjs';
@@ -90,7 +90,7 @@ export function createHttpHandler(ctx) {
 
   const routes = [
     // bootstrap: пользователей ещё нет — первый зашедший создаёт свою учётную запись сам
-    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'pir-doc', version,
+    ['GET', /^\/api\/health$/, () => ({ ok: true, name: 'pir-doc', version, protocol: 1,
       portal: {basePath: config.basePath, sso: config.assertionSecret !== config.secret, sameOrigin: config.frameAncestors === "'self'"},
       bootstrap: !Object.keys(store.users.data).some((id) => id !== AGENT_ID) })],
     ['GET', /^\/api\/users\/me$/, (req) => store.publicUser(needUser(req)) ?? {}],
@@ -161,6 +161,15 @@ export function createHttpHandler(ctx) {
       }
     }],
     ['GET', /^\/api\/documents\/([^/]+)$/, (req, res, params) => { const { document, userId } = needDocument(req, params[0]); return view(document, userId); }],
+    ['GET', /^\/api\/documents\/([^/]+)\/changes$/, (req, res, [id], url) => {
+      const {document} = needDocument(req, id);
+      const since = url.searchParams.get('since');
+      if (since !== null && !/^[0-9a-f-]{36}\.(0|[1-9]\d{0,15})$/u.test(since)) {
+        throw new HttpError(400, 'Неверный указатель изменений.');
+      }
+      res.setHeader('cache-control', 'no-store');
+      return ctx.rooms.changes(document, since);
+    }],
     ['GET', /^\/api\/contract-review$/, (req, _res, _params, url) => {
       const userId = needUser(req).id;
       const key = url.searchParams.get('key');
@@ -358,6 +367,11 @@ export function createHttpHandler(ctx) {
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     const pathname = stripBasePath(decodeURIComponent(url.pathname), config.basePath);
+    if (req.method === 'GET' && pathname === '/license.txt') {
+      const notices = ['NOTICE.md', 'LICENSE'].map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
+      send(res, 200, notices.join('\n\n'));
+      return true;
+    }
     const page = (req.method === 'GET' || req.method === 'HEAD') && !pathname.startsWith('/api/') && !pathname.startsWith(config.collabPath) && !pathname.startsWith('/mcp');
     if (page) {
       try {
