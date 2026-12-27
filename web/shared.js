@@ -41,8 +41,20 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   }
   const res = await fetch(apiUrl(path), init);
   const data = res.status === 204 ? null : await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  if (!res.ok) {
+    const error = new Error(data?.error ?? `HTTP ${res.status}`);
+    error.status = res.status;
+    error.code = data?.code;
+    throw error;
+  }
   return data;
+}
+
+export function accessNotice(reason) {
+  const text = reason === 'ended' ? 'Доступ к документу отозван или документ удалён.' :
+    'Пользователь или права изменились. Откройте документ заново.';
+  return element('section', {class:'card'}, element('p', {role:'alert', text}),
+    element('a', {href:'./'}, 'К списку документов'));
 }
 
 export const ROLE_NAMES = { owner: 'владелец', editor: 'редактор', suggester: 'предложения', viewer: 'наблюдатель' };

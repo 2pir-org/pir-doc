@@ -227,6 +227,7 @@ export class Store {
     const room = this.roomPath(document.id);
     if (existsSync(room)) unlinkSync(room);
     delete this.documents.data[document.id];
+    this.onDelete?.(document.id);
     this.documents.save();
   }
 

@@ -17,10 +17,21 @@ export function createRooms({ config, store, auth, log, httpServer }) {
     return journals.get(document);
   }
   const access = new Map();
+  const channels = new WeakMap();
   function disconnect(matches) {
-    for (const [socket, tickets] of access) if (tickets.some(matches)) socket.destroy();
+    for (const [socket, tickets] of access) {
+      if (!tickets.some(matches)) continue;
+      // Останавливаем приём данных сразу. Клиенту отправляем причину
+      // закрытия, не дожидаясь от него ответа на кадр Close.
+      const channel = channels.get(socket);
+      if (!channel || socket.destroyed) { socket.destroy(); continue; }
+      channel.pause();
+      channel.close(4403, 'document-access-ended');
+      socket.destroySoon();
+    }
   }
   auth.onRevoke = id => disconnect(ticket => ticket.profile === id);
+  store.onDelete = id => disconnect(ticket => ticket.documentId === id);
   store.onRemove = (id, user) => disconnect(ticket => ticket.documentId === id &&
     [user, 'agent:' + user].includes(ticket.userId) && !store.roleIn(store.getDocument(id),ticket.userId));
   const hocuspocus = new Hocuspocus({
@@ -75,7 +86,10 @@ export function createRooms({ config, store, auth, log, httpServer }) {
       socket.destroy();
       return;
     }
-    sockets.handleUpgrade(req, socket, head, (ws) => hocuspocus.handleConnection(ws, req));
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      channels.set(socket, ws);
+      hocuspocus.handleConnection(ws, req);
+    });
   });
 
   return {

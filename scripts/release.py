@@ -113,12 +113,14 @@ def snapshot(root):
         return path.read_bytes()
 
     # У прежних независимых выпусков не было обработки обсуждений при выгрузке.
-    previous = json.loads(read("package.json"))["version"] in {"0.1.1", "0.1.2"}
+    version = json.loads(read("package.json"))["version"]
+    previous = version in {"0.1.1", "0.1.2"}
     program = tuple(name for name in PROGRAM if not previous or name != "server/export.mjs")
-    files = {name: read(name) for name in program + SUPPORT_FILES}
+    support = SUPPORT_FILES
+    if number(version) >= (0, 1, 4):
+        support += ("test/integration/storage.test.mjs",)
+    files = {name: read(name) for name in program + support}
     pkg = json.loads(files["package.json"])
-    version = pkg["version"]
-    number(version)
     lock = json.loads(files["package-lock.json"])
     # Первая автономная редакция сохраняется только для сверки предыдущего выпуска.
     if version != "0.1.1":

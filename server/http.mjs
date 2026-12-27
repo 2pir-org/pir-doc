@@ -20,8 +20,9 @@ const reviewMatches = (doc, key, sha, runId) => doc.seeded && doc.reviewKey === 
   (doc.source?.sha256 === sha || doc.reviewSnapshots?.some(item => item.runId === runId && item.sha256 === sha));
 
 export class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
+    this.code = code;
     this.status = status;
   }
 }
@@ -49,7 +50,7 @@ export function createHttpHandler(ctx) {
     const document = store.getDocument(id);
     const role = document ? store.roleIn(document, userId) : null;
     // чужой документ неотличим от отсутствующего
-    if (!role) throw new HttpError(404, 'документ не найден');
+    if (!role) throw new HttpError(404, 'документ не найден', 'DOCUMENT_UNAVAILABLE');
     if (minRole && !store.hasRole(role, minRole)) throw new HttpError(403, 'недостаточно прав');
     return { document, role, userId };
   };
@@ -410,7 +411,7 @@ export function createHttpHandler(ctx) {
     } catch (error) {
       const status = error.status ?? 500;
       if (status >= 500) ctx.log(`HTTP ${req.method} ${pathname}: ${error.message}`);
-      if (!res.headersSent) send(res, status, { error: error.message });
+      if (!res.headersSent) send(res, status, { error: error.message, code: error instanceof HttpError ? error.code : undefined });
       else res.end();
     }
     return true;

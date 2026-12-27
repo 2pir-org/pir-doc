@@ -1,11 +1,11 @@
 // Мост к движку документов SuperDoc (SDK, AGPL): агент читает документ комнаты, предлагает правки,
 // ведёт ветки комментариев и сохраняет версии. Все записи агента — отслеживаемые изменения.
-import { writeFileSync } from 'node:fs';
 import { exportComments } from './export.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, constants } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, constants } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { SuperDocClient } from '@superdoc-dev/sdk';
 import { Editor } from 'superdoc/super-editor';
@@ -20,6 +20,63 @@ export class AgentError extends Error {
 }
 
 const notFound = (what) => new AgentError(`Не найдено в документе: ${what}`, 'NOT_FOUND');
+
+// Каждый процесс владеет только своими каталогами. После аварии подбираем
+// их при запуске, сохраняя каталоги других работающих экземпляров.
+const activeStates = new Set();
+function cleanupStoppedClients(dataDir, log) {
+  for (const entry of readdirSync(dataDir, {withFileTypes:true})) {
+    if (!entry.isDirectory() || !/^\.pir-doc-sdk-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+    const state = join(dataDir, entry.name);
+    const marker = join(state, '.pir-doc-owner');
+    if (activeStates.has(state) || !existsSync(marker)) continue;
+    try {
+      if (!lstatSync(marker).isFile()) continue;
+      const pid = Number(readFileSync(marker, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+      if (pid !== process.pid) {
+        try { process.kill(pid, 0); continue; }
+        catch (error) { if (error.code !== 'ESRCH') continue; }
+      }
+      rmSync(state, {recursive:true, force:true});
+    } catch { log('Не удалось убрать каталог завершённого процесса SDK.'); }
+  }
+}
+
+// До 0.1.4 сохранение версии через HTTP оставляло закрытые копии в общем
+// каталоге CLI. Удаляем только собственные завершённые снимки этого хранилища.
+// Путь из metadata.json служит для сверки и никогда не передаётся в rmSync.
+export function cleanupSessionCopies(dataDir, log) {
+  cleanupStoppedClients(dataDir, log);
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+  const states = new Set([join(dataDir, '.superdoc-cli', 'state', 'v1'),
+    resolve(process.env.SUPERDOC_CLI_STATE_DIR || join(homedir(), '.superdoc-cli', 'state', 'v1'))]);
+  for (const state of states) {
+    const contexts = join(state, 'contexts');
+    if (!existsSync(contexts)) continue;
+    try {
+      if (!lstatSync(contexts).isDirectory()) continue;
+      for (const entry of readdirSync(contexts, {withFileTypes:true})) {
+        if (!entry.isDirectory() || !/^blank-[0-9a-f]{6}$/.test(entry.name)) continue;
+        const dir = join(contexts, entry.name);
+        try {
+          const files = readdirSync(dir, {withFileTypes:true});
+          if (files.some(file => !file.isFile() ||
+            !['original.docx', 'working.docx', 'metadata.json'].includes(file.name))) continue;
+          const meta = JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
+          const room = meta.collaboration;
+          if (meta.contextId !== entry.name || meta.sessionType !== 'collab' || meta.dirty !== false ||
+              room?.providerType !== 'hocuspocus' || room.tokenEnv !== 'PIR_DOC_ROOM_TOKEN' ||
+              !uuid.test(room.documentId) || meta.workingDocPath !== join(dir, 'working.docx') ||
+              typeof meta.sourcePath !== 'string' || dirname(meta.sourcePath) !== dataDir ||
+              !meta.sourcePath.endsWith('.docx') || !uuid.test(basename(meta.sourcePath, '.docx')) ||
+              existsSync(meta.sourcePath)) continue;
+          rmSync(dir, {recursive:true, force:true});
+        } catch { log('Не удалось проверить рабочую копию SDK.'); }
+      }
+    } catch { log('Не удалось проверить каталог рабочих копий SDK.'); }
+  }
+}
 
 export class AgentBridge {
   constructor({ config, auth, store, log, rooms }) {
@@ -88,33 +145,52 @@ export class AgentBridge {
     }
   }
 
-  client(documentId) {
+  async client(documentId) {
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
         const ticket = this.actor ? this.auth.issueCollabToken(documentId, this.actor.id, 120000, this.actor.profile)
           : this.auth.issueAgentTicket();
-        const client = this.createClient(ticket, this.actor ?? {
+        return this.connectClient(ticket, this.actor ?? {
           name: this.config.agentName, email: 'agent@pir-doc.local',
         });
-        await client.connect();
-        return client;
       })().catch((error) => {
         this.clientPromise = null;
         throw error;
       });
     }
-    return this.clientPromise;
+    return (await this.clientPromise).client;
   }
 
-  createClient(token, { name, email }) {
+  // У каждого процесса SDK свой закрытый каталог. Даже неудачное открытие
+  // или аварийное завершение SDK не оставляет копий в профиле пользователя.
+  async connectClient(token, { name, email }) {
     this.repairHostSignature();
-    return new SuperDocClient({
-      env: { ...process.env, PIR_DOC_ROOM_TOKEN: token },
-      user: { name, email },
-      defaultChangeMode: 'tracked',
-      requestTimeoutMs: 120_000,
-      startupTimeoutMs: 90_000,
-    });
+    const state = mkdtempSync(join(this.config.dataDir, '.pir-doc-sdk-'));
+    activeStates.add(state);
+    let client;
+    const dispose = async () => {
+      try { await client?.dispose(); }
+      catch { this.log('Не удалось штатно завершить процесс SDK.'); }
+      finally {
+        activeStates.delete(state);
+        rmSync(state, {recursive:true, force:true});
+      }
+    };
+    try {
+      writeFileSync(join(state, '.pir-doc-owner'), String(process.pid), {flag:'wx'});
+      client = new SuperDocClient({
+        env: { ...process.env, PIR_DOC_ROOM_TOKEN: token, SUPERDOC_CLI_STATE_DIR: state },
+        user: { name, email },
+        defaultChangeMode: 'tracked',
+        requestTimeoutMs: 120_000,
+        startupTimeoutMs: 90_000,
+      });
+      await client.connect();
+      return {client, state, dispose};
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
   }
 
   collaboration(documentId) {
@@ -170,39 +246,40 @@ export class AgentBridge {
   // текущее состояние комнаты как DOCX-файл (с правками и комментариями)
   async snapshot(documentId, dir, editor) {
     const out = join(dir, `${randomUUID()}.docx`);
-    const save = async doc => {
-      try {
+    try {
+      if (editor) {
+        // Отдельный билет и временная копия одного документа. Выдаём
+        // снимок только после закрытия комнаты и удаления состояния SDK.
+        const token = this.auth.issueCollabToken(documentId, editor.id, 120_000, editor.profile);
+        const {client, state, dispose} = await this.connectClient(token, editor);
+        let bytes;
+        try {
+          const doc = await client.open({collaboration:this.collaboration(documentId)});
+          const file = join(state, 'version.docx');
+          try {
+            await doc.save({out:file});
+            bytes = readFileSync(file);
+          } finally { await doc.close({discard:true}); }
+        } finally { await dispose(); }
+        writeFileSync(out, exportComments(bytes), {mode:0o600});
+      } else {
+        const doc = await this.open(documentId);
         await doc.save({out});
         writeFileSync(out, exportComments(readFileSync(out)));
-        return out;
-      } catch (error) {
-        rmSync(out, {force:true});
-        throw error;
       }
-    };
-    if (!editor) {
-      const doc = await this.open(documentId);
-      return await save(doc);
-    }
-
-    // Версию сохраняет допущенный редактор. Билет ограничен одним документом и не даёт прав агенту.
-    const token = this.auth.issueCollabToken(documentId, editor.id, 120_000, editor.profile);
-    const client = this.createClient(token, editor);
-    try {
-      await client.connect();
-      const doc = await client.open({ collaboration: this.collaboration(documentId) });
-      return await save(doc);
-    } finally {
-      await client.dispose().catch(() => {});
+      return out;
+    } catch (error) {
+      rmSync(out, {force:true});
+      throw error;
     }
   }
 
   async dispose() {
     for (const id of [...this.opened.keys()]) await this.release(id);
     if (this.clientPromise) {
-      const client = await this.clientPromise.catch(() => null);
+      const session = await this.clientPromise.catch(() => null);
       this.clientPromise = null;
-      if (client) await client.dispose().catch(() => {});
+      await session?.dispose();
     }
   }
 

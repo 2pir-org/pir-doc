@@ -1,5 +1,5 @@
 // Страница «Документы»: вход, список документов, участники и приглашения.
-import { api, avatar, confirmAction, element, formatDate, ROLE_NAMES } from './shared.js';
+import { accessNotice, api, avatar, confirmAction, element, formatDate, ROLE_NAMES } from './shared.js';
 import { mountInvitations } from './invitations.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,6 +21,11 @@ try {
 const invitations = mountInvitations($('invite-box'));
 
 async function boot() {
+  const reason = new URLSearchParams(location.search).get('access');
+  if (reason === 'ended' || reason === 'changed') {
+    document.querySelector('main').replaceChildren(accessNotice(reason));
+    return;
+  }
   current = await api('/api/users/me').catch(() => null);
   if (current?.id) {
     if (invite) {

@@ -4,7 +4,7 @@ import { createHeadlessToolbar } from 'superdoc/headless-toolbar';
 import 'superdoc/style.css';
 import * as Y from 'yjs';
 import { HocuspocusProvider } from '@hocuspocus/provider';
-import { api, apiUrl, avatar, confirmAction, element, formatDate, initials, ROLE_NAMES } from './shared.js';
+import { accessNotice, api, apiUrl, avatar, confirmAction, element, formatDate, initials, ROLE_NAMES } from './shared.js';
 import { mountInvitations } from './invitations.js';
 import { decideTogether, bindContractRecheck, listTrackedChanges, mountContractReview, readContractReview, watchReviewLinks } from './contract-review.js';
 import { authorColor, cursorName, toolbarIcons } from './editor-appearance.js';
@@ -13,7 +13,7 @@ import { exportComments } from '../server/export.mjs';
 import { isDiscussion, exportAgreed } from '../server/changes.mjs';
 
 const $ = (id) => document.getElementById(id);
-const setStatus = (text) => { $('status').textContent = text; };
+const setStatus = (text) => { if ($('status')) $('status').textContent = text; };
 const params = new URLSearchParams(location.search);
 const id = params.get('id');
 const reviewId = params.get('review');
@@ -276,28 +276,63 @@ async function main() {
 
   const ydoc = new Y.Doc();
   const ticketPath = `/api/documents/${id}/collab-token`;
+  const unavailable = error => error.status === 404 && error.code === 'DOCUMENT_UNAVAILABLE';
   let first = await api(ticketPath);
   const {wsUrl} = first;
-  let retry, delay = 1000, closed = false, denied = false, saving = false;
+  let retry, delay = 1000, closed = false, saving = false;
   // Hocuspocus запрашивает билет при каждом открытии сокета. Сохраняем тот же
   // Y.Doc с локальными правками, даже если доступ к шлюзу временно пропал.
   const provider = new HocuspocusProvider({
     url: wsUrl, name: id, document: ydoc, broadcast: false,
     token: async () => {
-      const ticket = first ?? await api(ticketPath, {signal: AbortSignal.timeout(10000)});
+      let ticket;
+      try {
+        ticket = first ?? await api(ticketPath, {signal: AbortSignal.timeout(10000)});
+      } catch (error) {
+        // Шлюз может потерять код завершения WebSocket. Только явный ответ
+        // сервера документа отличает отзыв от обрыва связи или истечения входа.
+        if (unavailable(error)) closeAccess('ended');
+        throw error;
+      }
       first = null;
-      if (ticket.userId !== me.id || ticket.role !== doc.myRole || ticket.wsUrl !== wsUrl) {
-        denied = true;
+      if (!ticket?.token) throw new Error('Не получен билет комнаты.');
+      if (ticket.userId !== me.id || ticket.role !== doc.myRole) {
+        closeAccess('changed');
         throw new Error('Пользователь или права изменились.');
       }
+      if (ticket.wsUrl !== wsUrl) throw new Error('Изменился адрес комнаты.');
       return ticket.token;
     },
   });
-  const ready = () => provider.isAuthenticated && provider.synced && !denied;
+  function closeAccess(reason) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(retry);
+    window.__ready = false;
+    document.title = 'πR Doc';
+    // Убираем текст и диалоги до перехода, даже если сеть уже недоступна.
+    const editor = window.__superdoc;
+    delete window.__superdoc;
+    document.body.replaceChildren(accessNotice(reason));
+    try {
+      provider.destroy();
+      editor?.destroy();
+      ydoc.destroy();
+    } finally {
+      location.replace('./?access=' + reason);
+    }
+  }
+  provider.on('close', ({event}) => {
+    if (event?.code === 4403 && event.reason === 'document-access-ended') closeAccess('ended');
+  });
+  const ready = () => provider.isAuthenticated && provider.synced && !closed;
+  // Наблюдатель не отправляет правок. Служебным обновлениям Yjs в его
+  // комнате сервер не выдаёт подтверждений записи.
+  const pendingEdits = () => !closed && doc.myRole !== 'viewer' && provider.hasUnsyncedChanges;
   function showSync() {
-    $('sync-status').textContent = denied ? 'Права изменились. Откройте документ заново.' :
-      !ready() ? 'Нет связи с документом' :
-      provider.hasUnsyncedChanges ? 'Отправляем изменения…' : 'Синхронизировано';
+    if (closed) return;
+    $('sync-status').textContent = !ready() ? 'Нет связи с документом' :
+      pendingEdits() ? 'Отправляем изменения…' : 'Синхронизировано';
     $('save-version').disabled = saving || !ready() || !canEdit || !window.__ready;
     if (!ready() && $('status').textContent === 'Версия сохранена.') setStatus('');
   }
@@ -305,7 +340,7 @@ async function main() {
   // Повторяем обычный вход с растущей паузой, не меняя срок действия билета.
   provider.on('authenticationFailed', () => {
     showSync();
-    if (closed || denied || retry) return;
+    if (closed || retry) return;
     retry = setTimeout(() => {
       retry = null;
       if (!closed && !ready()) void provider.connect();
@@ -318,10 +353,10 @@ async function main() {
   });
   for (const event of ['authenticated', 'status', 'close', 'unsyncedChanges']) provider.on(event, showSync);
   window.addEventListener('pagehide', event => {
-    if (!event.persisted) { closed = true; clearTimeout(retry); provider.destroy(); }
+    if (!closed && !event.persisted) { closed = true; clearTimeout(retry); provider.destroy(); }
   });
   window.addEventListener('beforeunload', event => {
-    if (provider.hasUnsyncedChanges && doc.myRole !== 'viewer') {
+    if (pendingEdits()) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -572,7 +607,7 @@ async function main() {
     } catch { updateReview(); }
   };
   provider.on('synced', ({ state }) => {
-    if (!state || window.__superdoc) return;
+    if (closed || !state || window.__superdoc) return;
     window.__superdoc = new SuperDoc({
       selector: '#editor',
       documentMode: baseMode,
@@ -589,6 +624,7 @@ async function main() {
       // телеметрия SuperDoc (события открытия документа на ingest.superdoc.dev) выключена: данные не уходят из контура
       telemetry: { enabled: false },
       onReady: ({superdoc}) => {
+        if (closed) return;
         refreshTools = bindStructureTools(superdoc, mode);
         refreshZoom = bindZoom(superdoc);
         const narrow = window.matchMedia('(max-width: 760px)');
@@ -688,6 +724,7 @@ async function main() {
       },
       onZoomChange: event => refreshZoom(event),
       onEditorUpdate: () => {
+        if (closed) return;
         updateReview();
         if (!outline.hidden) {
           clearTimeout(outlineTimer);
@@ -696,6 +733,7 @@ async function main() {
       },
       onCommentsUpdate: updateReview,
       onAwarenessUpdate: ({ states }) => {
+        if (closed) return;
         const participants = new Map(states.filter(state => typeof state.name === 'string' && state.name.trim())
           .map(state => [typeof state.email === 'string' && state.email ? state.email : state.name, state]));
         $('peers').replaceChildren(...[...participants.values()].map(peer => element('span', {
@@ -712,7 +750,7 @@ async function main() {
     return new Blob([exportComments(new Uint8Array(await source.arrayBuffer()))], {type: docxType});
   }
   const download = async (final) => {
-    if (!canDownload || (final && !canEdit)) return;
+    if (closed || !canDownload || (final && !canEdit)) return;
     const action = $(final ? 'download-final' : 'download');
     action.disabled = true;
     try {
@@ -726,10 +764,10 @@ async function main() {
         dialog.querySelector('form').reset();
         dialog.returnValue = '';
         $('export-cancel').onclick = () => dialog.close();
-        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+        const dismissed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
         dialog.showModal();
-        await closed;
-        if (dialog.returnValue !== 'save') return;
+        await dismissed;
+        if (closed || dialog.returnValue !== 'save') return;
         if (revision !== superdoc.activeEditor.state.doc) throw new Error('Текст изменился. Проверьте документ и выберите редакцию заново.');
         edition = dialog.querySelector(':checked').value;
       }
@@ -739,6 +777,7 @@ async function main() {
       const file = edition === 'agreed'
         ? new Blob([await exportAgreed(await source.arrayBuffer(), Editor)], {type: docxType}) : source;
       const suffix = {markup: '', proposed: ' (все предложения)', agreed: ' (согласованная редакция)'}[edition];
+      if (closed) return;
       const url = URL.createObjectURL(file);
       element('a', { href: url, download: `${doc.title}${suffix}.docx` }).click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -756,6 +795,7 @@ async function main() {
     share.disabled = true;
     try {
       const file = await withComments(window.__superdoc);
+      if (closed) return;
       shareDocument(file, `${doc.title} — с правками`);
     } catch (error) {
       setStatus(`Не удалось подготовить DOCX: ${error.message}`);
@@ -783,6 +823,7 @@ async function main() {
       await renderVersions();
       setStatus('Версия сохранена.');
     } catch (error) {
+      if (unavailable(error)) return closeAccess('ended');
       setStatus(`Не удалось сохранить версию: ${error.message}`);
     } finally {
       saving = false;

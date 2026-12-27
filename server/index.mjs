@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, stripBasePath } from './config.mjs';
 import { Store } from './store.mjs';
 import { Auth } from './auth.mjs';
-import { AgentBridge } from './agent.mjs';
+import { AgentBridge, cleanupSessionCopies } from './agent.mjs';
 import { createRooms } from './rooms.mjs';
 import { createHttpHandler, send } from './http.mjs';
 import { createMcp } from './mcp.mjs';
@@ -49,6 +49,7 @@ export function createApp({ env = process.env, log = console.log } = {}) {
       const port = httpServer.address()?.port ?? config.port;
       // движок документов и комнаты соединяются по этому порту
       config.port = port;
+      cleanupSessionCopies(config.dataDir, log);
       return port;
     },
     async close() {

@@ -33,10 +33,7 @@ const agentToken = app.config.agentToken;
 store.ensureAgent(app.config.agentName);
 const browser = await chromium.launch({ executablePath: CHROME, headless: true });
 const external = new Set();
-async function openPage(user, path) {
-  const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
-  await context.addCookies([{ name: 'pir_doc_session', value: auth.issueSession(user.id), url: base, httpOnly: true, sameSite: 'Lax' }]);
-  const page = await context.newPage();
+async function trackRoom(page) {
   await page.addInitScript(() => {
     const Socket = window.WebSocket;
     window.WebSocket = class extends Socket {
@@ -46,6 +43,12 @@ async function openPage(user, path) {
       }
     };
   });
+}
+async function openPage(user, path) {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  await context.addCookies([{ name: 'pir_doc_session', value: auth.issueSession(user.id), url: base, httpOnly: true, sameSite: 'Lax' }]);
+  const page = await context.newPage();
+  await trackRoom(page);
   page.on('request', (r) => { if (!r.url().startsWith(base)) external.add(new URL(r.url()).host); });
   page.on('pageerror', (e) => console.log(`  [страница ${user.name}: ошибка] ${String(e).slice(0, 160)}`));
   await page.goto(`${base}${path}`);
@@ -240,6 +243,7 @@ try {
   const inviteToken = store.createInvite({ documentId: document.id, role: 'suggester', createdBy: anna.id });
   const bContext = await browser.newContext({ viewport: { width: 1360, height: 900 } });
   const bPage = await bContext.newPage();
+  await trackRoom(bPage);
   bPage.on('request', (r) => { if (!r.url().startsWith(base)) external.add(new URL(r.url()).host); });
   await bPage.goto(`${base}/?invite=${inviteToken}`);
   await bPage.fill('#redeem-name', 'Борис Смирнов');
@@ -289,6 +293,8 @@ try {
   const paused = new Promise(resolve => { resumeTicket = resolve; });
   await a.page.route('**/collab-token', async route => {
     if (++renewed === 1) { await paused; return route.fulfill({status:503}); }
+    if (renewed === 2) return route.fulfill({status:401});
+    if (renewed === 3) return route.fulfill({status:404, json:{error:'ошибка шлюза'}});
     return route.continue();
   });
   await a.page.evaluate(() => {
@@ -305,9 +311,9 @@ try {
       !(await pageText(bPage)).includes('Проверка связи.'));
   } finally { resumeTicket(); }
   check('после разрыва новый билет запрошен повторно без перезагрузки редактора',
-    await until(async () => renewed >= 2 && await a.page.evaluate(() =>
+    await until(async () => renewed >= 4 && await a.page.evaluate(() =>
       window.__superdoc === window.beforeReconnect && document.getElementById('sync-status').textContent === 'Синхронизировано'),
-    'новый билет', 12000));
+    'новый билет', 20000));
   await a.page.unroute('**/collab-token');
   check('после восстановления правка дошла второму участнику', await until(async () =>
     (await pageText(bPage)).includes('Проверка связи.'),'доставка накопленных правок'));
@@ -385,7 +391,44 @@ try {
       !document.querySelector('#versions button')));
   check('у наблюдателя запрещено обычное копирование', await observer.page.evaluate(() =>
     !document.getElementById('editor').dispatchEvent(new Event('copy', {bubbles: true, cancelable: true}))));
+  const delivered = a.page.locator('div.superdoc-line', {hasText:'Датой поставки считается'}).first();
+  await delivered.dblclick();
+  await a.page.keyboard.press('End');
+  await a.page.keyboard.type(' Проверка чтения.', {delay:15});
+  check('наблюдатель получает правку без зависания отправки', await until(async () =>
+    (await pageText(observer.page)).includes('Проверка чтения.') &&
+    await observer.page.locator('#sync-status').textContent() === 'Синхронизировано', 'чтение', 5000));
+
+  const remove = async userId => {
+    const response = await a.page.request.delete(base + '/api/documents/' + document.id + '/members/' + userId);
+    check('владелец отозвал доступ', response.ok());
+  };
+  const lostAccess = async page => {
+    await page.waitForURL('**/?access=ended', {timeout: 5000});
+    await page.getByRole('alert').filter({hasText:'Доступ к документу отозван'}).waitFor({timeout: 5000});
+    return page.evaluate(() => !window.__superdoc && !window.__ready &&
+      !document.querySelector('#editor, #download, #save-version, [contenteditable=true]') &&
+      !document.body.textContent.includes('Проверка чтения.'));
+  };
+  const closeErrors = [];
+  for (const page of [a.page, observer.page, bPage]) page.on('pageerror', error => closeErrors.push(error.message));
+  // При явном отзыве не требуется новый билет, даже если API временно недоступен.
+  await observer.page.route('**/collab-token', route => route.fulfill({status:503}));
+  await remove(viewer.id);
+  check('отзыв закрывает открытый документ наблюдателя', await lostAccess(observer.page));
   await observer.context.close();
+
+  // Шлюз мог потерять код завершения WebSocket. После восстановления
+  // канала сервер подтверждает отзыв при запросе нового билета.
+  const second = await (await bPage.request.get(base + '/api/users/me')).json();
+  await bPage.route('**/collab-token', async route => {
+    await remove(second.id);
+    await route.continue();
+  }, {times:1});
+  await bPage.evaluate(() => window.testRoom.close());
+  check('при переподключении участник с правом предложений теряет текст и инструменты', await lostAccess(bPage));
+  check('документ остаётся открыт у владельца', await a.page.evaluate(() => window.__ready) &&
+    (await pageText(a.page)).includes('Проверка чтения.'));
 
   // ---- 9. пользователь без доступа ----
   const stranger = store.createUser({ name: 'Посторонний' }).user;
@@ -401,6 +444,9 @@ try {
   const afterRestart = await tool('read_document', { document_id: document.id });
   check('состояние комнаты переживает переподключения', afterRestart.comments.length >= 0 && readFileSync(join(dataDir, 'rooms', `${document.id}.bin`)).length > 0);
 
+  const deleted = await a.page.request.delete(base + '/api/documents/' + document.id);
+  check('после удаления закрывается и окно владельца', deleted.ok() && await lostAccess(a.page));
+  check('вкладки закрыли редактор без исключений', closeErrors.length === 0, closeErrors.join(', '));
   await bContext.close();
   await a.context.close();
 } catch (error) {
