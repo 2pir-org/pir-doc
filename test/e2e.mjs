@@ -85,6 +85,16 @@ const docApi = (page, method, params) => page.evaluate(async ({ method, params }
   return JSON.parse(JSON.stringify(await window.__superdoc.activeEditor.doc[group][name](params) ?? null));
 }, { method, params });
 
+// Подтверждение MCP ещё не означает, что второй редактор получил ветку через WebSocket.
+async function replyToAgent(page, commentId, text) {
+  const received = await until(async () => {
+    const {items} = await docApi(page, 'comments.list', {includeResolved: false, limit: 100});
+    return items.some(item => item.id === commentId);
+  }, 'доставка комментария второму сотруднику');
+  if (!received) throw new Error('Второй редактор не получил ветку для ответа');
+  await docApi(page, 'comments.create', {parentCommentId: commentId, text});
+}
+
 // MCP-клиент агента
 const mcp = new Client({ name: 'pir-doc-e2e', version: '1' });
 await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers: { Authorization: `Bearer ${agentToken}` } } }));
@@ -296,7 +306,7 @@ try {
   check('агент видит правку второго с автором', state.suggestions.some((s) => s.author === 'Борис Смирнов'), `${state.suggestions.length} предложений`);
 
   // ---- 6. второй отвечает агенту в ветке; агент читает ответ и закрывает ветку ----
-  await docApi(bPage, 'comments.create', { parentCommentId: question.commentId, text: 'ОТВЕТ-ЮРИСТА: размер подтверждаю.' });
+  await replyToAgent(bPage, question.commentId, 'ОТВЕТ-ЮРИСТА: размер подтверждаю.');
   check('первый видит ответ в ветке', await until(async () => (await pageText(a.page)).includes('ОТВЕТ-ЮРИСТА'), 'ответ в первом окне'));
   const thread = (await tool('read_document', { document_id: document.id })).comments;
   check('агент читает ответ юриста', thread.some((c) => c.parentId === question.commentId && c.text.includes('ОТВЕТ-ЮРИСТА')));
@@ -352,7 +362,7 @@ try {
     (await docApi(a.page, 'trackChanges.list', {})).total === 1, 'новая правка'));
   // После принятия и отклонения у Бориса должна остаться одна открытая ветка.
   const openNote = await tool('add_comment', {document_id: document.id, find: 'Датой поставки', text: 'ОТКРЫТЫЙ-ВОПРОС'});
-  await docApi(bPage, 'comments.create', {parentCommentId: openNote.commentId, text:'ОТКРЫТЫЙ-ОТВЕТ'});
+  await replyToAgent(bPage, openNote.commentId, 'ОТКРЫТЫЙ-ОТВЕТ');
   await a.page.click('#panel-toggle');
   // Задержка канала редактирования при доступном HTTP. Маркер не дошёл.
   await a.page.evaluate(() => {

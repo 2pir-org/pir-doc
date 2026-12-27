@@ -75,10 +75,11 @@ class Publication(unittest.TestCase):
         self.trigger = 'refs/heads/release/v0.1.6'
         self.git.run('push', 'origin', self.sha+':'+self.trigger)
 
-    def commit(self, version, text, parent=None):
+    def commit(self, version, text, parent=None, test='сценарий'):
         files = {'package.json': json.dumps({'version': version}).encode(),
                  'package-lock.json': b'{"packages":{"":{}}}',
-                 'server/index.mjs': text.encode(), 'web/index.html': b'html'}
+                 'server/index.mjs': text.encode(), 'web/index.html': b'html',
+                 'test/e2e.mjs': test.encode()}
         def run(*args, data=b''):
             return subprocess.check_output(['git', '-C', str(self.git.root), '-c', 'user.name=Test',
                                             '-c', 'user.email=test@example.invalid', *args], input=data).strip()
@@ -174,9 +175,12 @@ class Publication(unittest.TestCase):
 
     def test_check_default_branch_content(self):
         self.publish()
-        child = self.commit('0.1.6', 'второй', self.sha)
+        shipped = self.archive
+        child = self.commit('0.1.6', 'второй', self.sha, test='новый сценарий')
         self.git.run('push', 'origin', child+':refs/heads/main')
-        pub.verify(self.git, self.hub)
+        pub.verify(self.git, self.hub, built=shipped)
+        with self.assertRaisesRegex(ValueError, 'байты'):
+            pub.verify(self.git, self.hub, built=self.archive)
         changed = self.commit('0.1.6', 'правка без выпуска', child)
         self.git.run('push', 'origin', changed+':refs/heads/main')
         with self.assertRaisesRegex(ValueError, 'отличаются'):

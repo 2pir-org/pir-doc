@@ -174,7 +174,7 @@ def prepare(hub, item, tag, sha, name, payload):
 
 
 def verify(git, hub, expected=None, built=None):
-    """В основной ветке допустимы отдельные коммиты инфраструктуры после выпуска."""
+    """Сверяем программу в main и весь архив выпуска, включая тесты на дату тега."""
     refs = git.refs()
     item = hub.request('GET', '/releases/latest')
     tag = item['tag_name']
@@ -185,7 +185,12 @@ def verify(git, hub, expected=None, built=None):
     files = git.files(sha)
     require(tag == 'v'+version_of(files), 'Версия не совпадает с тегом')
     if refs[MAIN] != sha:
-        require(git.files(refs[MAIN]) == files, 'Исходники редактора в main отличаются от выпуска')
+        current = git.files(refs[MAIN])
+        changed = {p for p in set(current) | set(files) if current.get(p) != files.get(p)}
+        require(all(p.startswith('test/') and p.endswith('.mjs') for p in changed)
+                and inputs(current) == inputs(files), 'Исходники редактора в main отличаются от выпуска')
+        if changed:
+            print('Обновлённые тесты после выпуска:', ', '.join(sorted(changed)))
     if expected:
         require((tag, sha) == expected, 'Опубликован другой выпуск или коммит')
     name = f'pir-doc-{tag[1:]}.tar.gz'
