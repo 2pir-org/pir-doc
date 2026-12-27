@@ -1,6 +1,8 @@
 """Публикация в изолированный Git и имитация ответов GitHub без сети и ключей."""
 
 import copy
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -54,6 +56,8 @@ class FakeGitHub(pub.GitHub):
 
 class Publication(unittest.TestCase):
     def setUp(self):
+        # Не выводим ссылки имитации как события настоящего выпуска в журнал CI.
+        self.enterContext(redirect_stdout(StringIO()))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -186,6 +190,13 @@ class Publication(unittest.TestCase):
             self.publish()
         self.assertNotIn('refs/tags/v0.1.6', self.git.refs())
         self.assertEqual(self.git.refs()['refs/heads/main'], self.base)
+
+    def test_check_new_build_against_public_bytes(self):
+        self.publish()
+        pub.verify(self.git, self.hub, built=self.archive)
+        with self.assertRaisesRegex(ValueError, 'байты'):
+            pub.verify(self.git, self.hub, built=self.archive + b'!')
+        self.assertEqual(self.hub.events, ['draft', 'upload', 'publish'])
 
     def test_extra_version_not_accepted(self):
         self.trigger = 'refs/heads/release/v0.1.7'

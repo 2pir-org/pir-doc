@@ -173,7 +173,7 @@ def prepare(hub, item, tag, sha, name, payload):
     return item
 
 
-def verify(git, hub, expected=None):
+def verify(git, hub, expected=None, built=None):
     """В основной ветке допустимы отдельные коммиты инфраструктуры после выпуска."""
     refs = git.refs()
     item = hub.request('GET', '/releases/latest')
@@ -187,13 +187,13 @@ def verify(git, hub, expected=None):
     if refs[MAIN] != sha:
         require(git.files(refs[MAIN]) == files, 'Исходники редактора в main отличаются от выпуска')
     if expected:
-        require((tag, sha) == expected[:2], 'Опубликован другой выпуск или коммит')
+        require((tag, sha) == expected, 'Опубликован другой выпуск или коммит')
     name = f'pir-doc-{tag[1:]}.tar.gz'
     payload = hub.download(tag, name)
     check_asset(item, name, payload)
     check_archive(files, payload)
-    if expected:
-        require(payload == expected[2], 'По публичной ссылке отдаются другие байты')
+    if built is not None:
+        require(payload == built, 'По публичной ссылке отдаются другие байты, чем в проверенной сборке')
     print(f"main {refs[MAIN]} | {tag} {sha} | {name} SHA-256 {digest(payload)}")
 
 
@@ -220,7 +220,7 @@ def publish(git, hub, sha, trigger, payload):
         require(item and not item['draft'] and prior == sha, 'Конфликт существующего выпуска')
     if refs[MAIN] != sha and git.ancestor(sha, refs[MAIN]):
         require(latest == tag, 'Основная ветка уже ушла вперёд')
-        return verify(git, hub, (tag, sha, payload))
+        return verify(git, hub, (tag, sha), payload)
     require(git.ancestor(refs[MAIN], sha), 'Выпуск не содержит текущую main')
     item = prepare(hub, item, tag, sha, name, payload)
     before = git.refs()
@@ -237,7 +237,7 @@ def publish(git, hub, sha, trigger, payload):
         if delay:
             time.sleep(delay)
         try:
-            return verify(git, hub, (tag, sha, payload))
+            return verify(git, hub, (tag, sha), payload)
         except (URLError, TimeoutError, ValueError):
             if delay == 15:
                 raise
@@ -246,7 +246,9 @@ def publish(git, hub, sha, trigger, payload):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('--publish', type=Path, help='Проверенный архив сборки GitHub Actions')
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument('--publish', type=Path, help='Проверенный архив сборки GitHub Actions')
+    mode.add_argument('--compare', type=Path, help='Сверить байты сборки с опубликованным архивом')
     args = cli.parse_args()
     git = Git(Path.cwd())
     require(git.run('remote', 'get-url', 'origin').removesuffix('.git') == ORIGIN, 'Неизвестный origin')
@@ -259,7 +261,7 @@ def main():
         require(digest(payload) == os.environ['SOURCE_SHA256'], 'Архив изменился после тестов')
         publish(git, hub, os.environ['GITHUB_SHA'], os.environ['GITHUB_REF'], payload)
     else:
-        verify(git, hub)
+        verify(git, hub, built=args.compare.read_bytes() if args.compare else None)
 
 
 if __name__ == '__main__':

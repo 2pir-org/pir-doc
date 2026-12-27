@@ -29,4 +29,6 @@ git fetch origin --tags
 python3 -IB .github/publish.py
 ```
 
+Для побайтовой сверки после `npm run build` выполните `python3 -IB .github/publish.py --compare web/dist/pir-doc-source.tar.gz`. На GitHub основная ветка проходит такую сверку после загрузки архива из хранилища сборок.
+
 Для локальной проверки обработки сбоев выполните `python3 -IB .github/test_publish.py`. Тесты используют временные репозитории и имитируют ответы GitHub. Доступ к сети и ключам не требуется.
